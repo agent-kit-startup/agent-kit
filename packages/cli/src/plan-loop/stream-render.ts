@@ -73,13 +73,73 @@ function formatCost(usd: number): string {
   return `$${usd.toFixed(usd < 0.1 ? 4 : 2)}`;
 }
 
+type ResultEvent = Extract<StreamEvent, { kind: "result" }>;
+
+/** Start of a rendered result line. `agent-kit countdown` reads these lines back. */
+export const RESULT_LINE_HEAD = `${SPACE_MARKS.star} result `;
+/**
+ * Marks the cost of a later result event in the same stream: claude's
+ * `total_cost_usd` is the session's running total, so it replaces the stream's
+ * earlier cost instead of adding to it.
+ */
+export const RESULT_COST_SESSION_TOTAL = "session total";
+
+/**
+ * The uncolored text of a result line. `sessionTotal` is set by the renderer
+ * on every costed result after the first one of its stream. Countdown parses
+ * this text with {@link parseResultLine}, so both sides share this format.
+ */
+export function formatResultLine(
+  event: ResultEvent,
+  opts: { sessionTotal?: boolean } = {},
+): string {
+  const parts = [`${RESULT_LINE_HEAD}${event.status}`];
+  if (event.costUsd !== undefined) {
+    const cost = formatCost(event.costUsd);
+    parts.push(opts.sessionTotal ? `${cost} ${RESULT_COST_SESSION_TOTAL}` : cost);
+  }
+  if (event.durationMs !== undefined) parts.push(formatDuration(event.durationMs));
+  else if (event.apiMs !== undefined) parts.push(`${formatDuration(event.apiMs)} api`);
+  if (event.turns !== undefined) {
+    parts.push(`${event.turns} turn${event.turns === 1 ? "" : "s"}`);
+  }
+  return parts.join(` ${SPACE_MARKS.tick} `);
+}
+
+/** A result line read back: the printed cost (rounded as printed), or null when it had none. */
+export interface RenderedResult {
+  status: string;
+  costUsd: number | null;
+  /** The cost is the session's running total (replaces the stream's previous cost). */
+  sessionTotal: boolean;
+}
+
+const ESC = String.fromCharCode(27);
+const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*m`, "g");
+const RESULT_LINE_RE = new RegExp(
+  `^${RESULT_LINE_HEAD}(\\S+)(?: ${SPACE_MARKS.tick} \\$(\\d+(?:\\.\\d+)?)( ${RESULT_COST_SESSION_TOTAL})?)?(?: ${SPACE_MARKS.tick} .*)?$`,
+);
+
+/**
+ * Parse a {@link formatResultLine} line (color codes and a trailing CR are
+ * ignored), or null when the line is not one. Anchored on the whole line: a
+ * result line quoted inside other text never matches.
+ */
+export function parseResultLine(line: string): RenderedResult | null {
+  const m = RESULT_LINE_RE.exec(line.replace(ANSI_RE, "").replace(/\r$/, ""));
+  if (!m) return null;
+  const cost = m[2] === undefined ? null : Number(m[2]);
+  const costUsd = cost !== null && Number.isFinite(cost) ? cost : null;
+  return { status: m[1] ?? "", costUsd, sessionTotal: costUsd !== null && m[3] !== undefined };
+}
+
 /**
  * Render one parsed event as a terminal line (without trailing newline), or
  * null when the event prints nothing. Assistant text is returned verbatim.
  */
 export function renderStreamEvent(
   event: StreamEvent,
-  opts: { color: boolean; columns: number },
+  opts: { color: boolean; columns: number; sessionTotal?: boolean },
 ): string | null {
   const width = Math.max(MIN_COLUMNS, opts.columns);
   const color = opts.color;
@@ -98,16 +158,12 @@ export function renderStreamEvent(
       const text = line ? `${head} ${SPACE_MARKS.tick} ${line}` : head;
       return paint(event.ok ? LABEL_MUTED : STATUS_ERR, text, color);
     }
-    case "result": {
-      const parts = [`${SPACE_MARKS.star} result ${event.status}`];
-      if (event.costUsd !== undefined) parts.push(formatCost(event.costUsd));
-      if (event.durationMs !== undefined) parts.push(formatDuration(event.durationMs));
-      else if (event.apiMs !== undefined) parts.push(`${formatDuration(event.apiMs)} api`);
-      if (event.turns !== undefined) {
-        parts.push(`${event.turns} turn${event.turns === 1 ? "" : "s"}`);
-      }
-      return paint(event.ok ? STATUS_OK : STATUS_ERR, parts.join(` ${SPACE_MARKS.tick} `), color);
-    }
+    case "result":
+      return paint(
+        event.ok ? STATUS_OK : STATUS_ERR,
+        formatResultLine(event, { sessionTotal: opts.sessionTotal === true }),
+        color,
+      );
     case "hook": {
       const detail = event.detail ? ` (${event.detail})` : "";
       return paint(
@@ -145,6 +201,8 @@ export class StreamRenderer implements StreamSink {
   private pending = "";
   private dropped = false;
   private textOpen = false;
+  /** A costed result was already rendered: later costs are the session's running total. */
+  private costSeen = false;
   private readonly decoder = new StringDecoder("utf8");
   private readonly write: (text: string) => void;
   private readonly color: boolean;
@@ -196,7 +254,13 @@ export class StreamRenderer implements StreamSink {
 
   private renderLine(line: string): void {
     for (const event of parseStreamLine(line)) {
-      const rendered = renderStreamEvent(event, { color: this.color, columns: this.columns });
+      const costed = event.kind === "result" && event.costUsd !== undefined;
+      const rendered = renderStreamEvent(event, {
+        color: this.color,
+        columns: this.columns,
+        sessionTotal: costed && this.costSeen,
+      });
+      if (costed) this.costSeen = true;
       if (rendered === null) continue;
       if (event.kind === "text") {
         this.write(rendered);

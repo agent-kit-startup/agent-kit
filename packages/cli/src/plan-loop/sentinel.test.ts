@@ -5,6 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 import { type TurnResult, TurnWatcher } from "./hitl-relay.js";
 import { TICK_PROMPT } from "./run-loop.js";
 import {
+  AGENT_STOP_LINE_PREFIX,
+  formatAgentStopLine,
+  parseAgentStopLine,
   parseSentinelFromLog,
   parseTickResultStatus,
   resolveTickResultStatus,
@@ -176,5 +179,26 @@ describe("tick outcome from the watched last result", () => {
     expect(await resolveTickResultStatus(undefined, "tick.log", statusFile)).toBeNull();
     expect(sentinelFile).toHaveBeenCalledWith("tick.log");
     expect(statusFile).toHaveBeenCalledWith("tick.log");
+  });
+});
+
+describe("agent stop line (run-plan -> countdown)", () => {
+  it("round-trips the reason through the printed line", () => {
+    const line = formatAgentStopLine({ kind: "stop", reason: "which database? operator decides" });
+    expect(line).toBe(
+      "Agent requested stop: LOOP_TICK_RESULT: stop - which database? operator decides",
+    );
+    expect(line.startsWith(AGENT_STOP_LINE_PREFIX)).toBe(true);
+    expect(parseAgentStopLine(line)).toBe("which database? operator decides");
+    expect(parseAgentStopLine(`${line}\r`)).toBe("which database? operator decides");
+  });
+
+  it("ignores a quoted sentinel that is not the runner's own line", () => {
+    expect(parseAgentStopLine("LOOP_TICK_RESULT: stop - plan exhausted")).toBeNull();
+    expect(
+      parseAgentStopLine(`  ${formatAgentStopLine({ kind: "stop", reason: "x" })}`),
+    ).toBeNull();
+    expect(parseAgentStopLine(TICK_PROMPT)).toBeNull();
+    expect(parseAgentStopLine("Agent requested stop: LOOP_TICK_RESULT: continue")).toBeNull();
   });
 });

@@ -149,6 +149,31 @@ export function formatSentinelLine(sentinel: TickSentinel): string {
 }
 
 /**
+ * The terminal line `run-plan` prints when a tick ends on an agent stop
+ * (non-driver mode). `agent-kit countdown` reads it back from the child's
+ * output to tell an agent stop apart from a completed run, so both sides
+ * share this one format.
+ */
+export const AGENT_STOP_LINE_PREFIX = "Agent requested stop: ";
+
+export function formatAgentStopLine(sentinel: Extract<TickSentinel, { kind: "stop" }>): string {
+  return `${AGENT_STOP_LINE_PREFIX}${formatSentinelLine(sentinel)}`;
+}
+
+const AGENT_STOP_LINE_RE = /^Agent requested stop: LOOP_TICK_RESULT: stop - (.*)$/;
+
+/**
+ * The stop reason of a {@link formatAgentStopLine} line, or null. Anchored at
+ * the line start: a quoted sentinel (the tick prompt, agent text) never
+ * matches on its own.
+ */
+export function parseAgentStopLine(line: string): string | null {
+  const m = AGENT_STOP_LINE_RE.exec(line.replace(/\r$/, ""));
+  if (!m) return null;
+  return m[1]?.trim() || "requested by agent";
+}
+
+/**
  * Sentinel of the last turn the relay watched (`BackendRunResult.lastResult`).
  * Same precedence as `parseSentinelFromLog` on that turn: the result line
  * follows the turn's assistant lines, so its hit wins, then the last

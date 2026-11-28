@@ -67,6 +67,7 @@ import {
   runReviewJob,
 } from "./review-job.js";
 import {
+  formatAgentStopLine,
   formatSentinelLine,
   resolveTickResultStatus,
   resolveTickSentinel,
@@ -870,7 +871,7 @@ export async function runPlanLoop(opts: RunPlanLoopOptions): Promise<number> {
       if (sentinel.kind === "continue") {
         // ok
       } else if (sentinel.kind === "stop") {
-        say(`Agent requested stop: ${formatSentinelLine(sentinel)}`);
+        say(formatAgentStopLine(sentinel));
         stopReason = sentinel.reason;
         endReason = `agent requested stop: ${sentinel.reason}`;
         if (after === 0 || isPlanExhaustedReason(sentinel.reason)) {

@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
-import { appendFile } from "node:fs/promises";
+import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { defineCommand } from "citty";
+import { parsePlanFrontmatter } from "../plan-index/plan-index.js";
 import {
   CLAUDE_MAX_BUDGET_USD_ENV,
   CLAUDE_MAX_TURNS_ENV,
+  claudeRunCaps,
   RedactingStreamBuffer,
   redactSecrets,
 } from "../plan-loop/backends.js";
@@ -16,6 +18,7 @@ import {
   promoteBlockedMessage,
   unknownSlashMessage,
 } from "../plan-loop/dispatch.js";
+import { isPlanExhaustedReason } from "../plan-loop/external-review.js";
 import {
   defaultExec,
   type ExecFn,
@@ -37,6 +40,7 @@ import {
   resolveReviewJobRole,
   resolveWorkerRole,
 } from "../plan-loop/model-roles.js";
+import { countPendingTodos, readPlan, resolveActivePlanPath } from "../plan-loop/plan-state.js";
 import {
   parseReviewPackMaxBytes,
   REVIEW_BACKENDS,
@@ -44,6 +48,9 @@ import {
   REVIEW_PACK_SLASH,
   reviewBackendMessage,
 } from "../plan-loop/review-job.js";
+import { parseAgentStopLine } from "../plan-loop/sentinel.js";
+import { parseResultLine } from "../plan-loop/stream-render.js";
+import { ensurePathIgnored } from "../utils/git-local-exclude.js";
 import { ensureLoopLogsDir, runnerStatePaths } from "../utils/kit-paths.js";
 import { logger } from "../utils/logger.js";
 
@@ -64,11 +71,218 @@ import { logger } from "../utils/logger.js";
 export const COUNTDOWN_EXIT = {
   completed: 0,
   usage: 1,
-  /** A gate exit is pending, or the run reached a gate. */
+  /**
+   * A gate exit is pending, the run reached a gate, or `--budget-remaining`
+   * does not cover the job: waits for the operator.
+   */
   pending: 2,
   /** Circuit's Dead: failed, stalled, over the window, dirty tree, fetch failed. */
   circuitsDead: 3,
+  /**
+   * Needs operator: the tick ended because the agent requested a stop (a
+   * question, nothing implementable) while to-dos remain. A stop on an
+   * exhausted plan stays 0.
+   */
+  needsOperator: 5,
 } as const;
+
+/** Prefix of the one machine-readable line Countdown prints last on stdout. */
+export const COUNTDOWN_RESULT_PREFIX = "AGENT_KIT_RESULT";
+
+export type CountdownOutcome = "ok" | "needs-operator" | "broken";
+
+/**
+ * The `AGENT_KIT_RESULT` payload. Field order is the printed order; a later
+ * field (for example a cost) is appended, never inserted.
+ */
+export interface CountdownResultRecord {
+  outcome: CountdownOutcome;
+  reason: string;
+  /** Workspace basename. */
+  repo: string;
+  /** Active plan file basename, or null when there is none (or the job is not a tick). */
+  plan: string | null;
+  /** The single in_progress to-do id after the run, or null when not exactly one. */
+  todo: string | null;
+  exit: number;
+  /**
+   * What the job's agent sessions reported spending, in USD (as printed by the
+   * job, so rounded to cents above $0.10), or null when nothing was reported
+   * (no job ran, or a backend that reports no cost). Never a guess.
+   */
+  cost_usd: number | null;
+}
+
+/** 0 ok; 2 and 5 wait for the operator; 3 and a usage error (1) are broken. */
+export function countdownOutcome(exitCode: number): CountdownOutcome {
+  if (exitCode === COUNTDOWN_EXIT.completed) return "ok";
+  if (exitCode === COUNTDOWN_EXIT.pending || exitCode === COUNTDOWN_EXIT.needsOperator) {
+    return "needs-operator";
+  }
+  return "broken";
+}
+
+export function formatCountdownResultLine(record: CountdownResultRecord): string {
+  return `${COUNTDOWN_RESULT_PREFIX} ${JSON.stringify(record)}`;
+}
+
+/**
+ * The last agent stop the child `run-plan` printed, read from its whole
+ * (line-buffered, redacted) output lines. Null when the run had none.
+ */
+export function createAgentStopWatcher(): {
+  push(text: string): void;
+  reason(): string | null;
+} {
+  let last: string | null = null;
+  let partial = "";
+  return {
+    push(text) {
+      const lines = (partial + text).split("\n");
+      partial = lines.pop() ?? "";
+      for (const line of lines) {
+        const hit = parseAgentStopLine(line);
+        if (hit !== null) last = hit;
+      }
+    },
+    reason() {
+      const hit = partial ? parseAgentStopLine(partial) : null;
+      return hit ?? last;
+    },
+  };
+}
+
+/**
+ * The job's spend, read from the result lines its agent sessions printed
+ * (`parseResultLine`). Sessions add up (ticks, a post-tick review); within one
+ * session a `session total` cost replaces the session's previous one, since
+ * claude reports a running total. A running total never shrinks, so a
+ * `session total` line below the previous cost is added instead: a line the
+ * agent prints itself can inflate the figure, never lower it. Null when no
+ * result line carried a cost.
+ */
+export function createCostWatcher(): {
+  push(text: string): void;
+  costUsd(): number | null;
+} {
+  let total = 0;
+  let seen = false;
+  let last: number | null = null;
+  let partial = "";
+  const take = (line: string) => {
+    const hit = parseResultLine(line);
+    if (hit === null || hit.costUsd === null) return;
+    const replaces = hit.sessionTotal && last !== null && hit.costUsd >= last;
+    total += replaces && last !== null ? hit.costUsd - last : hit.costUsd;
+    last = hit.costUsd;
+    seen = true;
+  };
+  return {
+    push(text) {
+      const lines = (partial + text).split("\n");
+      partial = lines.pop() ?? "";
+      for (const line of lines) take(line);
+    },
+    costUsd() {
+      if (partial) {
+        take(partial);
+        partial = "";
+      }
+      return seen ? Math.round(total * 1e6) / 1e6 : null;
+    },
+  };
+}
+
+/** Gitignored per-fire spend ledger (KIT_OWNED_IGNORE_PATTERNS), append-only NDJSON. */
+export const COST_LEDGER_RELPATH = ".cursor/context/cost-ledger.ndjson";
+
+/** One ledger line. Field order is the written order; null where unknown. */
+export interface CostLedgerEntry {
+  /** ISO 8601 time of the fire. */
+  at: string;
+  repo: string;
+  plan: string | null;
+  todo: string | null;
+  job: string;
+  backend: string | null;
+  /** The model Countdown passed to the job, or null for the backend's default. */
+  model: string | null;
+  cost_usd: number | null;
+  /** Not printed by the job today: always null. */
+  input_tokens: number | null;
+  output_tokens: number | null;
+  exit: number;
+  outcome: CountdownOutcome;
+}
+
+export function formatCostLedgerLine(entry: CostLedgerEntry): string {
+  return `${JSON.stringify(entry)}\n`;
+}
+
+/**
+ * Append one line to the cost ledger. The ledger must never dirty the tree
+ * (the next fire would refuse it), so a repository whose ignore rules miss it
+ * gets a clone-local `.git/info/exclude` line first; when that fails nothing
+ * is written. Returns null on success, else a one-line reason. Never throws.
+ */
+export async function appendCostLedger(opts: {
+  root: string;
+  env: NodeJS.ProcessEnv;
+  exec: ExecFn;
+  entry: CostLedgerEntry;
+}): Promise<string | null> {
+  try {
+    const git = (args: readonly string[]) =>
+      opts.exec("git", args, { cwd: opts.root, env: opts.env });
+    if (!(await ensurePathIgnored(git, opts.root, COST_LEDGER_RELPATH))) {
+      return `${COST_LEDGER_RELPATH} is not ignored by git and could not be added to .git/info/exclude`;
+    }
+    const file = path.join(opts.root, COST_LEDGER_RELPATH);
+    await mkdir(path.dirname(file), { recursive: true });
+    await appendFile(file, formatCostLedgerLine(opts.entry), "utf8");
+    return null;
+  } catch (err) {
+    return String(err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * Parse `--budget-remaining`: null when not given, a number (any sign), or a
+ * usage message for a value that is not a number (an empty value included:
+ * a wrapper whose computation came out empty must not run unchecked).
+ */
+export function parseBudgetRemaining(raw: string | number | undefined): number | null | string {
+  if (raw === undefined) return null;
+  const text = String(raw).trim();
+  const value = Number(text);
+  if (!text || !Number.isFinite(value)) return "--budget-remaining must be a number (USD)";
+  return value;
+}
+
+function usd(value: number): string {
+  return `${value < 0 ? "-" : ""}$${Math.abs(value).toFixed(2)}`;
+}
+
+/**
+ * Why a fire with `remaining` USD left must not start, or null when it may:
+ * nothing left, or less than the per-tick cap (`AGENT_KIT_CLAUDE_MAX_BUDGET_USD`)
+ * times the ticks this fire may run.
+ */
+export function budgetRefusal(input: {
+  remaining: number;
+  capUsd: number | undefined;
+  ticks: number;
+}): string | null {
+  if (input.remaining <= 0) return `budget: ${usd(input.remaining)} remaining; nothing left`;
+  if (input.capUsd === undefined) return null;
+  const need = input.capUsd * input.ticks;
+  if (input.remaining >= need) return null;
+  const per =
+    input.ticks === 1
+      ? `${CLAUDE_MAX_BUDGET_USD_ENV}=${input.capUsd}`
+      : `${CLAUDE_MAX_BUDGET_USD_ENV}=${input.capUsd} x ${input.ticks} ticks`;
+  return `budget: ${usd(input.remaining)} remaining is below the cap of this fire (${usd(need)}, ${per})`;
+}
 
 export const COUNTDOWN_JOBS = ["tick", "dispatch", "review"] as const;
 export type CountdownJob = (typeof COUNTDOWN_JOBS)[number];
@@ -189,16 +403,22 @@ export async function superviseJob(
 /**
  * Countdown exit code from the child's end: 0 completed; 2 when the child
  * stopped at a gate (inner `--no-hitl` exit 4) or left a new gate exit
- * pending; 3 (Circuit's Dead) for a window overrun, a stall, a signal or any
- * other failure. Countdown never returns 4 itself.
+ * pending; 5 (needs operator) when a tick that exited 0 ended on an agent
+ * stop while to-dos remain (`needsOperator`); 3 (Circuit's Dead) for a
+ * window overrun, a stall, a signal or any other failure. A pending gate
+ * wins over an agent stop. Countdown never returns 4 itself.
  */
 export function countdownExitCode(input: {
   code: number | null;
   circuitsDead: CircuitsDeadCause | null;
   pendingGrew: boolean;
+  needsOperator?: boolean;
 }): number {
   if (input.circuitsDead) return COUNTDOWN_EXIT.circuitsDead;
-  if (input.code === 0) return input.pendingGrew ? COUNTDOWN_EXIT.pending : 0;
+  if (input.code === 0) {
+    if (input.pendingGrew) return COUNTDOWN_EXIT.pending;
+    return input.needsOperator ? COUNTDOWN_EXIT.needsOperator : COUNTDOWN_EXIT.completed;
+  }
   if (input.code === HITL_UNANSWERED_EXIT_CODE) return COUNTDOWN_EXIT.pending;
   return COUNTDOWN_EXIT.circuitsDead;
 }
@@ -347,6 +567,8 @@ export interface ExecuteCountdownInput {
   includeReviewed?: boolean;
   windowMin: string | number;
   stallMin: string | number;
+  /** `--budget-remaining <usd>`: refuse (exit 2) when it does not cover the fire. */
+  budgetRemaining?: string | number;
   env?: NodeJS.ProcessEnv;
   now?: Date;
   exec?: ExecFn;
@@ -364,6 +586,23 @@ export interface ExecuteCountdownResult {
   exitCode: number;
   error?: string;
   logPath?: string;
+  /** What the `AGENT_KIT_RESULT` line printed. */
+  result: CountdownResultRecord;
+}
+
+/** One run's end before the result line is added. */
+interface CountdownEnd {
+  exitCode: number;
+  error?: string;
+  logPath?: string;
+  reason: string;
+  plan?: string | null;
+  todo?: string | null;
+  /** Validated job and the backend / model it ran with (ledger fields). */
+  job?: string;
+  backend?: string | null;
+  model?: string | null;
+  costUsd?: number | null;
 }
 
 function positive(raw: string | number, flag: string, integer: boolean): number | string {
@@ -374,17 +613,86 @@ function positive(raw: string | number, flag: string, integer: boolean): number 
   return value;
 }
 
+/**
+ * One Countdown fire. Every path, usage errors and refusals included, ends
+ * with exactly one `AGENT_KIT_RESULT {...}` line, the last one written to
+ * stdout (and to the run log when there is one). Every fire except a usage
+ * error first appends one line to the cost ledger; a ledger failure prints
+ * one warning line and never changes the exit code.
+ */
 export async function executeCountdown(
   input: ExecuteCountdownInput,
 ): Promise<ExecuteCountdownResult> {
+  const write = input.write ?? ((text: string) => process.stdout.write(text));
+  const root = path.resolve(input.cwd);
+  const env = input.env ?? process.env;
+  const now = input.now ?? new Date();
+  const end = await runCountdown({ ...input, write, now });
+  const red = (text: string) => redactSecrets(text, gateExitRedactions(env));
+  const result: CountdownResultRecord = {
+    outcome: countdownOutcome(end.exitCode),
+    reason: red(end.reason).replace(/\s+/g, " ").trim(),
+    repo: path.basename(root),
+    plan: end.plan ?? null,
+    todo: end.todo ?? null,
+    exit: end.exitCode,
+    cost_usd: end.costUsd ?? null,
+  };
+  if (end.exitCode !== COUNTDOWN_EXIT.usage && end.job) {
+    const failed = await appendCostLedger({
+      root,
+      env,
+      exec: input.exec ?? defaultExec,
+      entry: {
+        at: now.toISOString(),
+        repo: result.repo,
+        plan: result.plan,
+        todo: result.todo,
+        job: end.job,
+        backend: end.backend ?? null,
+        model: end.model ?? null,
+        cost_usd: result.cost_usd,
+        input_tokens: null,
+        output_tokens: null,
+        exit: result.exit,
+        outcome: result.outcome,
+      },
+    });
+    if (failed !== null) {
+      const warning = `${red(`countdown: warning: cost ledger not written: ${failed}`).replace(/\s+/g, " ").trim()}\n`;
+      write(warning);
+      if (end.logPath) await appendFile(end.logPath, warning, "utf8").catch(() => undefined);
+    }
+  }
+  const line = `${formatCountdownResultLine(result)}\n`;
+  write(line);
+  if (end.logPath) await appendFile(end.logPath, line, "utf8").catch(() => undefined);
+  return {
+    exitCode: end.exitCode,
+    ...(end.error ? { error: end.error } : {}),
+    ...(end.logPath ? { logPath: end.logPath } : {}),
+    result,
+  };
+}
+
+/** The single in_progress to-do id of a plan, or null when there is not exactly one. */
+function inProgressTodo(raw: string): string | null {
+  const active = parsePlanFrontmatter(raw).todos.filter((t) => t.status === "in_progress");
+  return active.length === 1 ? (active[0]?.id ?? null) : null;
+}
+
+async function runCountdown(
+  input: ExecuteCountdownInput & { write: (text: string) => void },
+): Promise<CountdownEnd> {
   const root = path.resolve(input.cwd);
   const env = input.env ?? process.env;
   const exec = input.exec ?? defaultExec;
   const now = input.now ?? new Date();
-  const write = input.write ?? ((text: string) => process.stdout.write(text));
-  const usage = (error: string): ExecuteCountdownResult => ({
+  const write = input.write;
+  const usage = (error: string): CountdownEnd => ({
     exitCode: COUNTDOWN_EXIT.usage,
     error,
+    reason: `usage: ${error}`,
   });
 
   // Promotion is refused before anything else, exactly as `agent-kit run` refuses it.
@@ -407,6 +715,8 @@ export async function executeCountdown(
   const windowMin = positive(input.windowMin, "--window-min", false);
   const stallMin = positive(input.stallMin, "--stall-min", false);
   for (const v of [maxTicks, windowMin, stallMin]) if (typeof v === "string") return usage(v);
+  const budget = parseBudgetRemaining(input.budgetRemaining);
+  if (typeof budget === "string") return usage(budget);
 
   const packRaw = input.maxPackBytes === undefined ? "" : String(input.maxPackBytes).trim();
   if (job !== "review" && packRaw) return usage("--max-pack-bytes only applies to --job review");
@@ -509,11 +819,44 @@ export async function executeCountdown(
     job === "tick" ? "run-plan" : job === "review" ? `run ${REVIEW_PACK_SLASH}` : `run ${slash}`;
   say(`fire ${gateExitStamp(now)}: job ${job} (${jobLabel}) on ${detected.id}`);
   for (const note of rolesNotes) say(note);
+  // A run-plan tick (the tick job, or `--job dispatch --slash run-plan`,
+  // which aliases it): its plan is resolved before the child can move it.
+  const runsTick = job === "tick" || (job === "dispatch" && classifySlash(slash) === "run-plan");
+  const planPath = runsTick ? await resolveActivePlanPath(root).catch(() => null) : null;
+  const plan = planPath ? path.basename(planPath) : null;
+  const ledger = { job, backend: detected.id, model: model ?? null };
+  // The budget is checked before the fetch: a refused fire touches nothing.
+  if (budget !== null) {
+    const refusal = budgetRefusal({
+      remaining: budget,
+      capUsd: claudeRunCaps(env).caps.maxBudgetUsd,
+      ticks: job === "review" ? 1 : (maxTicks as number),
+    });
+    if (refusal !== null) {
+      say(`refused: ${refusal} (exit ${COUNTDOWN_EXIT.pending})`);
+      await openLog().catch(() => undefined);
+      return {
+        exitCode: COUNTDOWN_EXIT.pending,
+        reason: refusal,
+        plan,
+        ...ledger,
+        costUsd: null,
+        ...(logPath ? { logPath } : {}),
+      };
+    }
+    say(`budget: ${usd(budget)} remaining`);
+  }
   const preflight = await countdownPreflight({ root, env, exec, now, log: say });
   if (!preflight.ok) {
     say(`refused: ${preflight.reason} (exit ${preflight.exitCode})`);
     await openLog().catch(() => undefined);
-    return { exitCode: preflight.exitCode, ...(logPath ? { logPath } : {}) };
+    return {
+      exitCode: preflight.exitCode,
+      reason: `refused: ${preflight.reason}`,
+      plan,
+      ...ledger,
+      ...(logPath ? { logPath } : {}),
+    };
   }
   await openLog();
   const capLines = [CLAUDE_MAX_TURNS_ENV, CLAUDE_MAX_BUDGET_USD_ENV]
@@ -548,8 +891,16 @@ export async function executeCountdown(
   // Line-buffered redaction: a secret split across two output chunks is
   // still elided whole (per-chunk redaction would miss it).
   const jobOut = new RedactingStreamBuffer(redactions);
+  // Only a `run-plan` tick prints the agent-stop line; other jobs' output
+  // (the review pack derives from untrusted diff content) is never read for
+  // it. Cost is read from every job: the spend is real, and injected text can
+  // only inflate the figure (see createCostWatcher), never lower it.
+  const stopWatch = runsTick ? createAgentStopWatcher() : null;
+  const costWatch = createCostWatcher();
   const emitJob = (out: string) => {
     if (!out) return;
+    stopWatch?.push(out);
+    costWatch.push(out);
     write(out);
     toLog(out);
   };
@@ -578,19 +929,33 @@ export async function executeCountdown(
   const after = await readGateExitMarker(root);
   const pendingAfter = after.kind === "ok" ? after.marker.pending.length : preflight.pendingBefore;
   const pendingGrew = pendingAfter > preflight.pendingBefore;
+
+  // An agent stop is "needs operator" unless the plan is exhausted. The
+  // pending count decides when the plan is readable: a reason such as "no
+  // implementable to-dos" with to-dos left is exactly the operator case.
+  // Only an unreadable plan falls back on the reason text.
+  const stopReason = stopWatch?.reason() ?? null;
+  const planRaw = planPath ? await readPlan(planPath).catch(() => null) : null;
+  const todosLeft = planRaw === null ? null : countPendingTodos(planRaw);
+  const todo = planRaw === null ? null : inProgressTodo(planRaw);
+  const planExhausted =
+    stopReason !== null &&
+    (todosLeft === null ? isPlanExhaustedReason(stopReason) : todosLeft === 0);
   const exitCode = countdownExitCode({
     code: end.code,
     circuitsDead: end.circuitsDead,
     pendingGrew,
+    needsOperator: stopReason !== null && !planExhausted,
   });
 
   // The child lands its own gate stops and failures (`--land-on-gate`); a
   // killed or crashed child that left no entry is landed here, so Circuit's
   // Dead is never swallowed.
+  const deadReason = end.circuitsDead
+    ? `Circuit's Dead: ${end.circuitsDead === "window" ? `window of ${windowMin} min exceeded` : `no stream event for ${stallMin} min`}`
+    : `Circuit's Dead: job exited with ${end.code === null ? `signal ${end.signal ?? "unknown"}` : `code ${end.code}`}`;
   if (exitCode === COUNTDOWN_EXIT.circuitsDead && !pendingGrew) {
-    const reason = end.circuitsDead
-      ? `Circuit's Dead: ${end.circuitsDead === "window" ? `window of ${windowMin} min exceeded` : `no stream event for ${stallMin} min`}`
-      : `Circuit's Dead: job exited with ${end.code === null ? `signal ${end.signal ?? "unknown"}` : `code ${end.code}`}`;
+    const reason = deadReason;
     const outcome: GateExitOutcome = {
       trigger: "failure",
       exitCode,
@@ -607,22 +972,42 @@ export async function executeCountdown(
   }
   const meaning =
     exitCode === 0
-      ? "completed"
+      ? stopReason !== null
+        ? "completed; plan exhausted"
+        : "completed"
       : exitCode === COUNTDOWN_EXIT.pending
         ? job === "review" && end.code === 0
           ? "review findings landed; gate exit pending"
           : "gate reached; gate exit pending"
-        : "Circuit's Dead";
+        : exitCode === COUNTDOWN_EXIT.needsOperator
+          ? "needs operator; the agent requested a stop"
+          : "Circuit's Dead";
   say(`exit ${exitCode} (${meaning})`);
   await logChain;
-  return { exitCode, ...(logPath ? { logPath } : {}) };
+  const reason =
+    exitCode === COUNTDOWN_EXIT.needsOperator
+      ? `agent requested stop: ${stopReason ?? ""}`
+      : exitCode === COUNTDOWN_EXIT.circuitsDead
+        ? deadReason
+        : exitCode === 0 && stopReason !== null
+          ? `plan exhausted: ${stopReason}`
+          : meaning;
+  return {
+    exitCode,
+    reason,
+    plan,
+    todo,
+    ...ledger,
+    costUsd: costWatch.costUsd(),
+    ...(logPath ? { logPath } : {}),
+  };
 }
 
 export const countdownCommand = defineCommand({
   meta: {
     name: "countdown",
     description:
-      "Countdown: one-shot launcher for a cron/systemd timer. Runs one headless job (tick, dispatch or review) with --no-hitl --land-on-gate; refused while a gate exit is pending. Exit 0 done, 2 gate or findings pending, 3 Circuit's Dead. Never git-prod.",
+      "Countdown: one-shot launcher for a cron/systemd timer. Runs one headless job (tick, dispatch or review) with --no-hitl --land-on-gate; refused while a gate exit is pending or when --budget-remaining does not cover it. Exit 0 done, 2 gate, findings or budget pending, 3 Circuit's Dead, 5 the agent requested a stop (needs operator). Each fire appends one line to .cursor/context/cost-ledger.ndjson; the last stdout line is AGENT_KIT_RESULT {json}. Never git-prod.",
   },
   args: {
     cwd: {
@@ -677,6 +1062,10 @@ export const countdownCommand = defineCommand({
       description: `Minutes with no stream event before the job is stopped as Circuit's Dead (default: ${COUNTDOWN_DEFAULT_STALL_MIN})`,
       default: String(COUNTDOWN_DEFAULT_STALL_MIN),
     },
+    "budget-remaining": {
+      type: "string",
+      description: `USD left in your budget (for example computed from .cursor/context/cost-ledger.ndjson). Refuses the fire with exit 2 when it is <= 0, or below ${CLAUDE_MAX_BUDGET_USD_ENV} times the ticks of this fire when that env is set; not a number (or empty) is a usage error`,
+    },
   },
   async run({ args }) {
     const result = await executeCountdown({
@@ -690,6 +1079,9 @@ export const countdownCommand = defineCommand({
       ...(args["include-reviewed"] ? { includeReviewed: true } : {}),
       windowMin: String(args["window-min"]),
       stallMin: String(args["stall-min"]),
+      ...(args["budget-remaining"] !== undefined
+        ? { budgetRemaining: String(args["budget-remaining"]) }
+        : {}),
       forwardSignals: true,
     });
     if (result.error) logger.error(result.error);
