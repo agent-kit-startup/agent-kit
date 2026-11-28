@@ -55,65 +55,57 @@
       {
         "id": "cursor-skills-api",
         "title": "cursor-skills-api",
-        "description": "CURSOR-SKILLS rules for APIs (REST, GraphQL, gRPC). OpenAPI, tests, versioning.",
+        "description": "Kit guidance for APIs (REST, GraphQL, gRPC): contract first, versioning, one error envelope, contract tests.",
         "path": "registry/skills/community/cursor-skills-api",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "category": "api"
-      },
-      {
-        "id": "cursor-skills-groovy",
-        "title": "cursor-skills-groovy",
-        "description": "Rules for Groovy (syntax, filter scripts, and integration).",
-        "path": "registry/skills/community/cursor-skills-groovy",
-        "version": "0.1.0",
-        "category": "language"
       },
       {
         "id": "cursor-skills-integrations",
         "title": "cursor-skills-integrations",
-        "description": "CURSOR-SKILLS rules for integrations (webhooks, microservices, DBs, queues).",
+        "description": "Kit guidance for integrations (webhooks, queues, third-party APIs): timeouts, idempotency, signed webhooks, one adapter per vendor.",
         "path": "registry/skills/community/cursor-skills-integrations",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "category": "integrations"
       },
       {
         "id": "cursor-skills-mobile",
         "title": "cursor-skills-mobile",
-        "description": "CURSOR-SKILLS rules for mobile (React Native, Flutter, Expo). Platform, performance, tests.",
+        "description": "Kit guidance for mobile (React Native, Expo, Flutter): platform wrappers, performance, offline states, release hygiene.",
         "path": "registry/skills/community/cursor-skills-mobile",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "category": "mobile"
       },
       {
         "id": "cursor-skills-node",
         "title": "cursor-skills-node",
-        "description": "CURSOR-SKILLS rules for Node.js (Express, NestJS, Next.js). ESLint, Prettier, tests.",
+        "description": "Kit guidance for Node.js (Express, NestJS, Next.js): repo tooling first, strict types, validated config, thin handlers.",
         "path": "registry/skills/community/cursor-skills-node",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "category": "language"
       },
       {
         "id": "cursor-skills-php",
         "title": "cursor-skills-php",
-        "description": "CURSOR-SKILLS rules for PHP (Laravel, Symfony, WordPress). PSR, Composer, security.",
+        "description": "Kit guidance for PHP (Laravel, Symfony, WordPress): PSR, strict types, escaping on output, prepared statements.",
         "path": "registry/skills/community/cursor-skills-php",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "category": "language"
       },
       {
         "id": "cursor-skills-python",
         "title": "cursor-skills-python",
-        "description": "CURSOR-SKILLS rules for Python (Django, Flask, FastAPI, Data Science). PEP, venv, tests.",
+        "description": "Kit guidance for Python (Django, Flask, FastAPI, data work): pinned environment, type hints, pytest.",
         "path": "registry/skills/community/cursor-skills-python",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "category": "language"
       },
       {
         "id": "cursor-skills-webdesign",
         "title": "cursor-skills-webdesign",
-        "description": "CURSOR-SKILLS rules for Web (HTML, CSS, JS, React, Vue, Angular). A11y, BEM, responsive.",
+        "description": "Kit guidance for the web front end (HTML, CSS, JS frameworks): semantics, accessibility, tokens, performance.",
         "path": "registry/skills/community/cursor-skills-webdesign",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "category": "web"
       },
       {
