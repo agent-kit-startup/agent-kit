@@ -11,10 +11,15 @@ import {
   readGateExitMarker,
   writeGateExitMarker,
 } from "../plan-loop/gate-exit.js";
+import { StreamRenderer } from "../plan-loop/stream-render.js";
 import {
+  COST_LEDGER_RELPATH,
   COUNTDOWN_EXIT,
+  COUNTDOWN_RESULT_PREFIX,
   countdownChildArgs,
   countdownExitCode,
+  countdownOutcome,
+  createCostWatcher,
   executeCountdown,
   type JobHandle,
   type SpawnJob,
@@ -143,6 +148,28 @@ describe("countdownExitCode", () => {
     expect(countdownExitCode({ code: null, circuitsDead: null, pendingGrew: false })).toBe(3);
     expect(countdownExitCode({ code: 0, circuitsDead: "window", pendingGrew: false })).toBe(3);
     expect(countdownExitCode({ code: 4, circuitsDead: "stall", pendingGrew: false })).toBe(3);
+  });
+
+  it("an agent stop that needs the operator is 5, never folded into 3; a gate wins over it", () => {
+    const stop = { needsOperator: true };
+    expect(countdownExitCode({ code: 0, circuitsDead: null, pendingGrew: false, ...stop })).toBe(
+      COUNTDOWN_EXIT.needsOperator,
+    );
+    expect(COUNTDOWN_EXIT.needsOperator).toBe(5);
+    expect(countdownExitCode({ code: 0, circuitsDead: null, pendingGrew: true, ...stop })).toBe(2);
+    expect(countdownExitCode({ code: 4, circuitsDead: null, pendingGrew: false, ...stop })).toBe(2);
+    expect(countdownExitCode({ code: 0, circuitsDead: "stall", pendingGrew: false, ...stop })).toBe(
+      3,
+    );
+    expect(countdownExitCode({ code: 1, circuitsDead: null, pendingGrew: false, ...stop })).toBe(3);
+  });
+
+  it("outcome: ok for 0, needs-operator for 2 and 5, broken for 1 and 3", () => {
+    expect(countdownOutcome(0)).toBe("ok");
+    expect(countdownOutcome(2)).toBe("needs-operator");
+    expect(countdownOutcome(5)).toBe("needs-operator");
+    expect(countdownOutcome(3)).toBe("broken");
+    expect(countdownOutcome(1)).toBe("broken");
   });
 });
 
@@ -759,5 +786,550 @@ describe("executeCountdown: model roles", () => {
     expect(r.exitCode).toBe(COUNTDOWN_EXIT.usage);
     expect(r.error).toMatch(/roles\.worker\.backend/);
     expect(calls).toEqual([]);
+  });
+});
+
+/** Every `AGENT_KIT_RESULT` line in the echoed stdout, parsed. */
+function resultLines(echoed: string[]): Array<Record<string, unknown>> {
+  return echoed
+    .join("")
+    .split("\n")
+    .filter((l) => l.startsWith(`${COUNTDOWN_RESULT_PREFIX} `))
+    .map((l) => JSON.parse(l.slice(COUNTDOWN_RESULT_PREFIX.length + 1)) as Record<string, unknown>);
+}
+
+/** The last non-empty stdout line. */
+function lastLine(echoed: string[]): string {
+  return echoed.join("").trimEnd().split("\n").at(-1) ?? "";
+}
+
+/** Commit an active plan with the given to-do statuses (no HANDOFF: first plan wins). */
+async function withPlan(root: string, todos: Array<[string, string]>): Promise<void> {
+  const plans = path.join(root, ".cursor", "plans");
+  await mkdir(plans, { recursive: true });
+  const body = todos
+    .map(([id, status]) => `  - id: ${id}\n    content: do ${id}\n    status: ${status}`)
+    .join("\n");
+  await writeFile(
+    path.join(plans, "poc.plan.md"),
+    `---\nname: poc\ntodos:\n${body}\n---\n\n# poc\n`,
+  );
+  git(root, "add", ".cursor/plans/poc.plan.md");
+  git(root, "commit", "-q", "-m", "plan");
+}
+
+describe("executeCountdown: agent stop and the AGENT_KIT_RESULT line", () => {
+  const fire = async (
+    root: string,
+    script: (child: ReturnType<typeof fakeChild>) => void,
+    extra: Partial<Parameters<typeof executeCountdown>[0]> = {},
+  ) => {
+    const echoed: string[] = [];
+    const child = fakeChild();
+    const { spawnJob, calls } = spawnReturning(child);
+    const { land, calls: landed } = recordingLand();
+    const run = executeCountdown({
+      ...base,
+      cwd: root,
+      spawnJob,
+      land,
+      write: (t: string) => echoed.push(t),
+      ...extra,
+    });
+    await vi.waitFor(() => expect(calls.length).toBe(1));
+    script(child);
+    const r = await run;
+    return { r, echoed, landed };
+  };
+
+  it("an agent stop with to-dos left exits 5 and prints one needs-operator line, last on stdout", async () => {
+    const root = await repo();
+    await withPlan(root, [
+      ["a1", "completed"],
+      ["k1", "in_progress"],
+      ["k2", "pending"],
+    ]);
+    const { r, echoed, landed } = await fire(root, (child) => {
+      child.emit("Active plan: poc.plan.md\nAgent requested st");
+      child.emit("op: LOOP_TICK_RESULT: stop - which database? operator decides\n");
+      child.emit("Loop finished after 1 tick(s). Pending now: 2.\n");
+      child.exit(0);
+    });
+    expect(r.exitCode).toBe(COUNTDOWN_EXIT.needsOperator);
+    expect(landed).toEqual([]);
+    const lines = resultLines(echoed);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toEqual({
+      outcome: "needs-operator",
+      reason: "agent requested stop: which database? operator decides",
+      repo: "root",
+      plan: "poc.plan.md",
+      todo: "k1",
+      exit: 5,
+      cost_usd: null,
+    });
+    expect(r.result).toEqual(lines[0]);
+    expect(lastLine(echoed).startsWith(`${COUNTDOWN_RESULT_PREFIX} {`)).toBe(true);
+    const log = await readFile(r.logPath ?? "", "utf8");
+    expect(log).toContain("exit 5 (needs operator; the agent requested a stop)");
+    expect(log).toContain(`${COUNTDOWN_RESULT_PREFIX} {"outcome":"needs-operator"`);
+  });
+
+  it("a quoted sentinel in the agent's own output is not an agent stop", async () => {
+    const root = await repo();
+    await withPlan(root, [["k1", "pending"]]);
+    const { r, echoed } = await fire(root, (child) => {
+      child.emit('End with "LOOP_TICK_RESULT: stop - <reason>"\n');
+      child.emit("  Agent requested stop: LOOP_TICK_RESULT: stop - quoted\n");
+      child.exit(0);
+    });
+    expect(r.exitCode).toBe(0);
+    expect(resultLines(echoed)[0]?.outcome).toBe("ok");
+  });
+
+  it("a stop on an exhausted plan stays 0: no to-do left decides, whatever the reason", async () => {
+    const root = await repo();
+    await withPlan(root, [["k1", "completed"]]);
+    const { r, echoed } = await fire(root, (child) => {
+      child.emit("Agent requested stop: LOOP_TICK_RESULT: stop - nothing else to say\n");
+      child.exit(0);
+    });
+    expect(r.exitCode).toBe(0);
+    expect(resultLines(echoed)).toEqual([
+      {
+        outcome: "ok",
+        reason: "plan exhausted: nothing else to say",
+        repo: "root",
+        plan: "poc.plan.md",
+        todo: null,
+        exit: 0,
+        cost_usd: null,
+      },
+    ]);
+    expect(await readFile(r.logPath ?? "", "utf8")).toContain("exit 0 (completed; plan exhausted)");
+  });
+
+  it("an exhausted-sounding reason with to-dos left is still 5", async () => {
+    for (const reason of ["no implementable to-dos, operator must decide", "plan exhausted"]) {
+      const root = await repo();
+      await withPlan(root, [["k1", "pending"]]);
+      const { r } = await fire(root, (child) => {
+        child.emit(`Agent requested stop: LOOP_TICK_RESULT: stop - ${reason}\n`);
+        child.exit(0);
+      });
+      expect(r.exitCode).toBe(COUNTDOWN_EXIT.needsOperator);
+      expect(r.result.reason).toBe(`agent requested stop: ${reason}`);
+    }
+  });
+
+  it("with no readable plan the stop reason decides", async () => {
+    const exhausted = await repo();
+    const a = await fire(exhausted, (child) => {
+      child.emit("Agent requested stop: LOOP_TICK_RESULT: stop - plan exhausted\n");
+      child.exit(0);
+    });
+    expect(a.r.exitCode).toBe(0);
+    expect(a.r.result).toMatchObject({ outcome: "ok", plan: null });
+
+    const question = await repo();
+    const b = await fire(question, (child) => {
+      child.emit("Agent requested stop: LOOP_TICK_RESULT: stop - which database?\n");
+      child.exit(0);
+    });
+    expect(b.r.exitCode).toBe(COUNTDOWN_EXIT.needsOperator);
+    expect(b.r.result).toMatchObject({ outcome: "needs-operator", plan: null, todo: null });
+  });
+
+  it("--job dispatch --slash run-plan (the tick alias) maps a stop to 5 too", async () => {
+    const root = await repo();
+    await withPlan(root, [["k1", "pending"]]);
+    const { r } = await fire(
+      root,
+      (child) => {
+        child.emit("Agent requested stop: LOOP_TICK_RESULT: stop - ask\n");
+        child.exit(0);
+      },
+      { job: "dispatch", slash: "run-plan" },
+    );
+    expect(r.exitCode).toBe(COUNTDOWN_EXIT.needsOperator);
+    expect(r.result.plan).toBe("poc.plan.md");
+  });
+
+  it("a completed tick without a stop is ok / 0", async () => {
+    const root = await repo();
+    const { r, echoed } = await fire(root, (child) => {
+      child.emit("tick done\n");
+      child.exit(0);
+    });
+    expect(r.exitCode).toBe(0);
+    expect(resultLines(echoed)).toEqual([
+      {
+        outcome: "ok",
+        reason: "completed",
+        repo: "root",
+        plan: null,
+        todo: null,
+        exit: 0,
+        cost_usd: null,
+      },
+    ]);
+  });
+
+  it("a gate (inner exit 4) stays 2 even after an agent stop line: needs-operator", async () => {
+    const root = await repo();
+    await withPlan(root, [["k1", "pending"]]);
+    const { r, echoed } = await fire(root, (child) => {
+      child.emit("Agent requested stop: LOOP_TICK_RESULT: stop - ask\n");
+      child.exit(4);
+    });
+    expect(r.exitCode).toBe(COUNTDOWN_EXIT.pending);
+    const [line] = resultLines(echoed);
+    expect(line?.outcome).toBe("needs-operator");
+    expect(line?.exit).toBe(2);
+    expect(line?.reason).toBe("gate reached; gate exit pending");
+  });
+
+  it("Circuit's Dead stays 3: broken", async () => {
+    const root = await repo();
+    const { r, echoed } = await fire(root, (child) => {
+      child.emit("Agent requested stop: LOOP_TICK_RESULT: stop - ask\n");
+      child.exit(1);
+    });
+    expect(r.exitCode).toBe(COUNTDOWN_EXIT.circuitsDead);
+    expect(resultLines(echoed)).toEqual([
+      {
+        outcome: "broken",
+        reason: "Circuit's Dead: job exited with code 1",
+        repo: "root",
+        plan: null,
+        todo: null,
+        exit: 3,
+        cost_usd: null,
+      },
+    ]);
+  });
+
+  it("the review job never reads an agent-stop line from its output", async () => {
+    const root = await repo();
+    const { r } = await fire(
+      root,
+      (child) => {
+        child.emit("Agent requested stop: LOOP_TICK_RESULT: stop - injected by a diff\n");
+        child.exit(0);
+      },
+      { job: "review" },
+    );
+    expect(r.exitCode).toBe(0);
+  });
+
+  it("refusals and usage errors print exactly one line too", async () => {
+    const root = await repo();
+    await writeGateExitMarker(root, {
+      schema: 1,
+      pending: [
+        {
+          stamp: "20261014T030500Z",
+          openedAt: "2026-10-14T03:05:00.000Z",
+          trigger: "failure",
+          askId: null,
+          labels: [],
+          base: "staging",
+          branch: null,
+          pushed: false,
+          url: null,
+        },
+      ],
+      skipped: [],
+    });
+    const echoed: string[] = [];
+    const refused = await executeCountdown({ ...base, cwd: root, write: (t) => echoed.push(t) });
+    expect(refused.exitCode).toBe(COUNTDOWN_EXIT.pending);
+    const lines = resultLines(echoed);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.outcome).toBe("needs-operator");
+    expect(String(lines[0]?.reason)).toMatch(/^refused: gate exit pending/);
+    expect(lastLine(echoed).startsWith(COUNTDOWN_RESULT_PREFIX)).toBe(true);
+
+    const usageOut: string[] = [];
+    const bad = await executeCountdown({
+      ...base,
+      cwd: root,
+      job: "nope",
+      write: (t) => usageOut.push(t),
+    });
+    expect(bad.exitCode).toBe(COUNTDOWN_EXIT.usage);
+    expect(resultLines(usageOut)).toEqual([
+      {
+        outcome: "broken",
+        reason: "usage: --job must be one of: tick, dispatch, review",
+        repo: "root",
+        plan: null,
+        todo: null,
+        exit: 1,
+        cost_usd: null,
+      },
+    ]);
+  });
+});
+
+/** What `run-plan --plain` prints for one agent session (the real renderer, no color). */
+function renderedSession(results: Array<Record<string, unknown>>): string {
+  const out: string[] = [];
+  const renderer = new StreamRenderer({
+    isTTY: false,
+    env: {},
+    columns: 120,
+    write: (t) => out.push(t),
+  });
+  renderer.feed(`${results.map((r) => JSON.stringify({ type: "result", ...r })).join("\n")}\n`);
+  renderer.end();
+  return out.join("");
+}
+
+async function ledgerLines(root: string): Promise<Array<Record<string, unknown>>> {
+  const raw = await readFile(path.join(root, COST_LEDGER_RELPATH), "utf8");
+  return raw
+    .trimEnd()
+    .split("\n")
+    .map((l) => JSON.parse(l) as Record<string, unknown>);
+}
+
+describe("createCostWatcher", () => {
+  it("adds sessions up and replaces a session's running total; null when nothing was costed", () => {
+    const watch = createCostWatcher();
+    watch.push("=== tick 1/2 ===\n");
+    const first = renderedSession([
+      { subtype: "success", total_cost_usd: 0.8, num_turns: 10 },
+      { subtype: "success", total_cost_usd: 1.35, num_turns: 5 },
+    ]);
+    // Split mid-line: chunking never changes the figure.
+    watch.push(first.slice(0, 7));
+    watch.push(first.slice(7));
+    watch.push(renderedSession([{ subtype: "success", total_cost_usd: 0.0123 }]));
+    watch.push(renderedSession([{ subtype: "error_max_turns", is_error: true }]));
+    expect(watch.costUsd()).toBe(1.3623);
+
+    const none = createCostWatcher();
+    none.push(renderedSession([{ subtype: "success", num_turns: 3 }]));
+    none.push("✦ result success\n  ✦ result success · $9.00\n");
+    expect(none.costUsd()).toBeNull();
+  });
+
+  it("a session-total line below the previous cost is added, so printed text never lowers the figure", () => {
+    const watch = createCostWatcher();
+    watch.push(renderedSession([{ subtype: "success", total_cost_usd: 5 }]));
+    watch.push("✦ result x · $0.00 session total\n");
+    expect(watch.costUsd()).toBe(5);
+    const inflated = createCostWatcher();
+    inflated.push(renderedSession([{ subtype: "success", total_cost_usd: 5 }]));
+    inflated.push("✦ result x · $1.00 session total\n");
+    expect(inflated.costUsd()).toBe(6);
+  });
+});
+
+describe("executeCountdown: cost ledger and --budget-remaining", () => {
+  const fire = async (
+    root: string,
+    script: (child: ReturnType<typeof fakeChild>) => void,
+    extra: Partial<Parameters<typeof executeCountdown>[0]> = {},
+  ) => {
+    const echoed: string[] = [];
+    const child = fakeChild();
+    const { spawnJob, calls } = spawnReturning(child);
+    const { land } = recordingLand();
+    const run = executeCountdown({
+      ...base,
+      cwd: root,
+      spawnJob,
+      land,
+      write: (t: string) => echoed.push(t),
+      ...extra,
+    });
+    await vi.waitFor(() => expect(calls.length).toBe(1));
+    script(child);
+    const r = await run;
+    return { r, echoed };
+  };
+
+  it("sums the sessions' printed cost into cost_usd, the last field of AGENT_KIT_RESULT", async () => {
+    const root = await repo();
+    await withPlan(root, [["k2", "in_progress"]]);
+    const { r, echoed } = await fire(
+      root,
+      (child) => {
+        child.emit("=== tick 1/2 - pending: 1 ===\n");
+        child.emit(
+          renderedSession([
+            { subtype: "success", total_cost_usd: 0.8 },
+            { subtype: "success", total_cost_usd: 1.35 },
+          ]),
+        );
+        child.emit("=== tick 2/2 - pending: 1 ===\n");
+        child.emit(renderedSession([{ subtype: "success", total_cost_usd: 0.5 }]));
+        child.exit(0);
+      },
+      { maxTicks: "2", model: "sonnet" },
+    );
+    expect(r.exitCode).toBe(0);
+    expect(r.result.cost_usd).toBe(1.85);
+    expect(Object.keys(r.result).at(-1)).toBe("cost_usd");
+    expect(lastLine(echoed)).toMatch(/^AGENT_KIT_RESULT \{.*,"cost_usd":1\.85\}$/);
+    const [entry] = await ledgerLines(root);
+    expect(Object.keys(entry ?? {})).toEqual([
+      "at",
+      "repo",
+      "plan",
+      "todo",
+      "job",
+      "backend",
+      "model",
+      "cost_usd",
+      "input_tokens",
+      "output_tokens",
+      "exit",
+      "outcome",
+    ]);
+    expect(entry).toEqual({
+      at: "2026-10-15T03:00:00.000Z",
+      repo: "root",
+      plan: "poc.plan.md",
+      todo: "k2",
+      job: "tick",
+      backend: "claude",
+      model: "sonnet",
+      cost_usd: 1.85,
+      input_tokens: null,
+      output_tokens: null,
+      exit: 0,
+      outcome: "ok",
+    });
+  });
+
+  it("cost_usd is null when the job printed no cost, and the ledger only appends", async () => {
+    const root = await repo();
+    for (const out of ["tick done\n", renderedSession([{ subtype: "success", num_turns: 2 }])]) {
+      const { r, echoed } = await fire(root, (child) => {
+        child.emit(out);
+        child.exit(0);
+      });
+      expect(r.result.cost_usd).toBeNull();
+      expect(lastLine(echoed)).toMatch(/,"cost_usd":null\}$/);
+    }
+    const lines = await ledgerLines(root);
+    expect(lines).toHaveLength(2);
+    expect(lines.map((l) => [l.cost_usd, l.model, l.exit])).toEqual([
+      [null, null, 0],
+      [null, null, 0],
+    ]);
+    // The ledger never dirties the tree (the next fire would refuse it).
+    expect(git(root, "status", "--porcelain")).toBe("");
+  });
+
+  it("a ledger write failure prints one warning and keeps the exit code", async () => {
+    const root = await repo();
+    await mkdir(path.join(root, COST_LEDGER_RELPATH), { recursive: true });
+    const { r, echoed } = await fire(root, (child) => {
+      child.emit(renderedSession([{ subtype: "success", total_cost_usd: 0.25 }]));
+      child.exit(0);
+    });
+    expect(r.exitCode).toBe(0);
+    const out = echoed.join("").trimEnd().split("\n");
+    const warnings = out.filter((l) => l.startsWith("countdown: warning: cost ledger not written"));
+    expect(warnings).toHaveLength(1);
+    expect(out.at(-2)).toBe(warnings[0]);
+    expect(lastLine(echoed)).toMatch(/^AGENT_KIT_RESULT .*"exit":0,"cost_usd":0\.25\}$/);
+    expect(resultLines(echoed)).toHaveLength(1);
+  });
+
+  it("--budget-remaining <= 0 refuses with exit 2 before the job starts, and records it", async () => {
+    for (const budget of ["0", "-0.35"]) {
+      const root = await repo();
+      const echoed: string[] = [];
+      const spawnJob = vi.fn<SpawnJob>();
+      const r = await executeCountdown({
+        ...base,
+        cwd: root,
+        spawnJob,
+        budgetRemaining: budget,
+        write: (t) => echoed.push(t),
+      });
+      expect(r.exitCode).toBe(COUNTDOWN_EXIT.pending);
+      expect(spawnJob).not.toHaveBeenCalled();
+      const out = echoed.join("");
+      expect(out.match(/^countdown: refused: budget: /gm)).toHaveLength(1);
+      const lines = resultLines(echoed);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]?.outcome).toBe("needs-operator");
+      expect(String(lines[0]?.reason)).toMatch(/^budget: .*nothing left$/);
+      expect(lines[0]?.cost_usd).toBeNull();
+      expect(lastLine(echoed).startsWith(COUNTDOWN_RESULT_PREFIX)).toBe(true);
+      const ledger = await ledgerLines(root);
+      expect(ledger).toHaveLength(1);
+      expect(ledger[0]).toMatchObject({ exit: 2, outcome: "needs-operator", cost_usd: null });
+    }
+  });
+
+  it("--budget-remaining below the per-tick cap (times the ticks) refuses; covering it runs", async () => {
+    const root = await repo();
+    const env = { ...GIT_ENV, AGENT_KIT_CLAUDE_MAX_BUDGET_USD: "2" };
+    for (const [budget, ticks] of [
+      ["1.5", "1"],
+      ["3", "2"],
+    ] as const) {
+      const echoed: string[] = [];
+      const spawnJob = vi.fn<SpawnJob>();
+      const r = await executeCountdown({
+        ...base,
+        cwd: root,
+        env,
+        spawnJob,
+        maxTicks: ticks,
+        budgetRemaining: budget,
+        write: (t) => echoed.push(t),
+      });
+      expect(r.exitCode).toBe(COUNTDOWN_EXIT.pending);
+      expect(spawnJob).not.toHaveBeenCalled();
+      expect(r.result.reason).toMatch(
+        /^budget: \$\d+\.\d\d remaining is below the cap of this fire/,
+      );
+      expect(resultLines(echoed)).toHaveLength(1);
+    }
+    const { r } = await fire(
+      root,
+      (child) => {
+        child.emit(renderedSession([{ subtype: "success", total_cost_usd: 1.2 }]));
+        child.exit(0);
+      },
+      { env, budgetRemaining: "2" },
+    );
+    expect(r.exitCode).toBe(0);
+    expect(r.result.cost_usd).toBe(1.2);
+    expect((await ledgerLines(root)).map((l) => l.exit)).toEqual([2, 2, 0]);
+  });
+
+  it("a --budget-remaining that is not a number is a usage error (exit 1), not recorded", async () => {
+    const root = await repo();
+    for (const budget of ["abc", "5abc", "", "  "]) {
+      const echoed: string[] = [];
+      const r = await executeCountdown({
+        ...base,
+        cwd: root,
+        budgetRemaining: budget,
+        write: (t) => echoed.push(t),
+      });
+      expect(r.exitCode).toBe(COUNTDOWN_EXIT.usage);
+      expect(resultLines(echoed)).toEqual([
+        {
+          outcome: "broken",
+          reason: "usage: --budget-remaining must be a number (USD)",
+          repo: "root",
+          plan: null,
+          todo: null,
+          exit: 1,
+          cost_usd: null,
+        },
+      ]);
+    }
+    await expect(readFile(path.join(root, COST_LEDGER_RELPATH), "utf8")).rejects.toThrow();
   });
 });

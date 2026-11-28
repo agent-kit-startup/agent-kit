@@ -13,7 +13,12 @@ import {
   QUEUE_DRIFT_ASK_LABELS,
 } from "./run-plan-all-orchestrator.js";
 import { firstLineOfContent, parseStreamLine, summarizeToolInput } from "./stream-events.js";
-import { renderStreamEvent, StreamRenderer } from "./stream-render.js";
+import {
+  formatResultLine,
+  parseResultLine,
+  renderStreamEvent,
+  StreamRenderer,
+} from "./stream-render.js";
 
 /**
  * Fixture provenance: `claude-stream-run-plan-all-queue-drift.log` is a
@@ -551,5 +556,81 @@ describe("recorded claude run (queue-drift Ask fixture)", () => {
       renderAll(redactSecrets(CLAUDE_FIXTURE, [{ label: "SECRET", value: "plan-delta" }]), PLAIN),
     );
     expect(terminal.text()).not.toMatch(/\{"type":/);
+  });
+});
+
+describe("result line format and parse (countdown reads the cost back)", () => {
+  const costed = {
+    kind: "result",
+    ok: true,
+    status: "success",
+    costUsd: 1.2345,
+    durationMs: 1500,
+    turns: 2,
+  } as const;
+
+  it("round-trips the printed cost, the status and the session-total mark", () => {
+    expect(parseResultLine(formatResultLine(costed))).toEqual({
+      status: "success",
+      costUsd: 1.23,
+      sessionTotal: false,
+    });
+    expect(parseResultLine(formatResultLine(costed, { sessionTotal: true }))).toEqual({
+      status: "success",
+      costUsd: 1.23,
+      sessionTotal: true,
+    });
+    const small = {
+      kind: "result",
+      ok: false,
+      status: "error_max_budget_usd",
+      costUsd: 0.0123,
+    } as const;
+    expect(parseResultLine(formatResultLine(small))).toEqual({
+      status: "error_max_budget_usd",
+      costUsd: 0.0123,
+      sessionTotal: false,
+    });
+  });
+
+  it("a result line without a cost is a result with cost null; other lines are null", () => {
+    const bare = { kind: "result", ok: true, status: "success", durationMs: 900 } as const;
+    expect(parseResultLine(formatResultLine(bare))).toEqual({
+      status: "success",
+      costUsd: null,
+      sessionTotal: false,
+    });
+    expect(parseResultLine("✦ result success")).toEqual({
+      status: "success",
+      costUsd: null,
+      sessionTotal: false,
+    });
+    expect(parseResultLine(`  ${formatResultLine(costed)}`)).toBeNull();
+    expect(parseResultLine(`quoted: ${formatResultLine(costed)}`)).toBeNull();
+    expect(parseResultLine("✦ result success · $-1.00")?.costUsd).toBeNull();
+    expect(parseResultLine("tick done")).toBeNull();
+  });
+
+  it("reads the renderer's own output, colored or plain, CRLF included", () => {
+    const colored = renderAll(
+      '{"type":"result","subtype":"success","total_cost_usd":0.5,"num_turns":2}\n',
+      { isTTY: true, env: {}, columns: 120 },
+    );
+    expect(colored).not.toBe("✦ result success · $0.50 · 2 turns\n");
+    expect(parseResultLine(colored.replace(/\n$/, "\r"))?.costUsd).toBe(0.5);
+  });
+
+  it("marks every costed result after the first of one stream as the session total", () => {
+    const stream = [
+      '{"type":"result","subtype":"success","total_cost_usd":0.8,"num_turns":10}',
+      '{"type":"result","subtype":"success","total_cost_usd":1.35,"num_turns":5}',
+      "",
+    ].join("\n");
+    const lines = renderAll(stream, PLAIN).trimEnd().split("\n");
+    expect(lines).toEqual([
+      "✦ result success · $0.80 · 10 turns",
+      "✦ result success · $1.35 session total · 5 turns",
+    ]);
+    expect(lines.map((l) => parseResultLine(l)?.sessionTotal)).toEqual([false, true]);
   });
 });
