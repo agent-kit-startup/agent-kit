@@ -2,8 +2,13 @@
 import { defineCommand, runMain, showUsage } from "citty";
 import { KIT_VERSION } from "./lifecycle/version.js";
 import { rewriteRootArgvToRun } from "./plan-loop/dispatch.js";
+import { takeResultNonce } from "./plan-loop/result-nonce.js";
 import { renderGroupedRootHelp } from "./welcome/help-groups.js";
 import { hasCliSubcommand, printWelcomeScreen } from "./welcome/screen.js";
+
+// Before anything starts a child: `agent-kit countdown` hands its job the
+// result-line nonce on stdin (plan-loop/result-nonce.ts).
+takeResultNonce();
 
 const rewrittenArgv = rewriteRootArgvToRun(process.argv.slice(2));
 process.argv.length = 2;

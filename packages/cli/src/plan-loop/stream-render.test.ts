@@ -522,6 +522,44 @@ describe("recorded claude run (queue-drift Ask fixture)", () => {
     }
   });
 
+  it("spawnLogged never renders a result event that arrives on the backend's stderr; the log keeps it", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "agent-kit-stream-render-"));
+    const stdoutResult =
+      '{"type":"result","subtype":"success","total_cost_usd":0.5,"num_turns":2}\n';
+    const stderrResult =
+      '{"type":"result","subtype":"success","total_cost_usd":0,"modelUsage":{"m":{"costBasis":"unknown"}}}\n';
+    for (const redact of [[], [{ label: "SECRET", value: "s3cr3t" }]]) {
+      const logPath = path.join(dir, `run-${redact.length}.log`);
+      const spawnFn = (() => {
+        const ee = new EventEmitter() as EventEmitter & {
+          stdout: EventEmitter;
+          stderr: EventEmitter;
+        };
+        ee.stdout = new EventEmitter();
+        ee.stderr = new EventEmitter();
+        queueMicrotask(() => {
+          // Split mid-line: the filter sees whole lines.
+          ee.stderr.emit("data", Buffer.from(stderrResult.slice(0, 20)));
+          ee.stderr.emit("data", Buffer.from(`${stderrResult.slice(20)}warn: plain\n`));
+          ee.stdout.emit("data", Buffer.from(stdoutResult));
+          ee.stderr.emit("data", Buffer.from(stderrResult.trimEnd()));
+          ee.emit("close", 0);
+        });
+        return ee;
+      }) as unknown as typeof spawn;
+      const terminal = sink();
+      await spawnLogged("claude", ["-p"], logPath, {
+        spawnFn,
+        redact,
+        render: new StreamRenderer({ ...PLAIN, write: terminal.write }),
+      });
+      expect(terminal.text()).toBe("✦ result success · $0.50 · 2 turns\n");
+      const logText = await readFile(logPath, "utf8");
+      expect(logText.split(stderrResult.trimEnd())).toHaveLength(3);
+      expect(logText).toContain(stdoutResult);
+    }
+  });
+
   it("is what spawnLogged sends to the terminal while the log keeps the full NDJSON", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "agent-kit-stream-render-"));
     const logPath = path.join(dir, "run.log");
