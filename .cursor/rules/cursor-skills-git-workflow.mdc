@@ -6,7 +6,7 @@ globs:
 
 # Git - Staging to production flow (DevOps spine)
 
-Reference: [autogit/gitupdate.md](autogit/gitupdate.md). Session hard rule point 5 states the short spine (`HARD_RULES`); this rule adds kit naming and pointers. Full routines live in `autogit/gitupdate.md`.
+Reference: [autogit/gitupdate.md](../../autogit/gitupdate.md). Session hard rule point 5 states the short spine (`HARD_RULES`); this rule adds kit naming and pointers. Full routines live in `autogit/gitupdate.md`.
 
 Agent Kit treats this flow as **operational memory**: plan -> handoff -> staging -> prod -> memory. Without a structured promote, handoffs go stale.
 
@@ -38,7 +38,7 @@ Prefixes: `feat:`, `fix:`, `docs:`, `docs(memory):`, `refactor:`, `chore:`, `cho
 
 ## When the user says
 
-- **`git staging`** / **`git prod`**: run the matching section in [autogit/gitupdate.md](autogit/gitupdate.md) end-to-end (SoT). Do not invent a parallel routine.
+- **`git staging`** / **`git prod`**: run the matching section in [autogit/gitupdate.md](../../autogit/gitupdate.md) end-to-end (SoT). Do not invent a parallel routine.
   Prod: **one confirm, one ship**. Red or unfinished post-prod verification is a STOP. Done means `main` pushed, tag pushed, tag CI green (plus any project release verification). Never steal the confirmation Ask.
 
 ## Troubleshooting

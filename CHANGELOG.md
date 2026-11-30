@@ -10,6 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+## [6.26.2] - 2026-11-30
+
+### Fixed
+
+- Two links in installed kit files now resolve in your project: the git workflow rule (`.cursor/rules/cursor-skills-git-workflow.mdc`) points at `autogit/gitupdate.md` relative to its own folder, and the plan routine (`autogit/plan-routine.md`) links the Getting started guide on GitHub instead of a `docs/` folder your project does not have.
+
 ## [6.26.1] - 2026-11-30
 
 ### Security

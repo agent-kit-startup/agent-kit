@@ -134,6 +134,9 @@ jobs:
           # Guards that shipped with tests but no runner until the 10-cycle audit.
           pnpm check:guidance-claims
           pnpm check:memory-index
+          # What L0 ships must resolve in a consumer: every repo path an L0 file
+          # reads is L0, CLI-package resolved, or allowlisted with a reason.
+          pnpm check:l0-deps
           # Game content canon: private path, so this stays in the private-origin step.
           pnpm check:game-content
           pnpm landing:build

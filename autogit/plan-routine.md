@@ -73,7 +73,7 @@ If there's no PM tool: skip. Plans + HANDOFF + Git are sufficient for the struct
 
 In **any** mode: plan first → update to-dos → HANDOFF → staging. The plan panel is the scoreboard for the human to follow.
 
-**Operator playbook (manual denser steps + which-command chooser):** [Getting started - A normal day](../docs/getting-started.md#a-normal-day). Do not fork Gate A/B or tick contracts here; L0 commands remain SoT.
+**Operator playbook (manual denser steps + which-command chooser):** [Getting started - A normal day](https://github.com/agent-kit-startup/agent-kit/blob/main/docs/getting-started.md#a-normal-day). Do not fork Gate A/B or tick contracts here; L0 commands remain SoT.
 
 ---
 
@@ -286,5 +286,5 @@ When Task dispatch is unavailable (no subagent support in the current session), 
 - [autogit/gitupdate.md](gitupdate.md) (`git staging`, `git prod`)
 - [`.cursor/commands/run-plan.md`](../.cursor/commands/run-plan.md) (continuous; `/run-plan-loop` and `/run-plan-orchestrated` are deprecated aliases)
 - [`.cursor/commands/hotfix.md`](../.cursor/commands/hotfix.md) (mini plan + continuous tick contract)
-- [`.cursor/commands/run-plan-all.md`](../.cursor/commands/run-plan-all.md) (multi-plan queue); operator path in [docs/getting-started.md](../docs/getting-started.md)
+- [`.cursor/commands/run-plan-all.md`](../.cursor/commands/run-plan-all.md) (multi-plan queue); operator path in [docs/getting-started.md](https://github.com/agent-kit-startup/agent-kit/blob/main/docs/getting-started.md)
 - PM tools (ClickUp, Jira, …): **optional** skills/rules — only if project requires it
