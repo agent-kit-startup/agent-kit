@@ -13,7 +13,12 @@ import {
   RESOLVE_AGENT_KIT_REL,
   SESSION_START_HOOK_MARKER,
 } from "../generator/claude-session-start-hook.js";
-
+import {
+  assessCliDistFreshness,
+  CLI_DIST_STALE_FIX,
+  describeCliDistFreshness,
+  type GitRunner,
+} from "../lifecycle/cli-dist-stamp.js";
 import { findOnPath } from "../utils/find-on-path.js";
 
 const CLAUDE_SETTINGS_LOCAL_REL = ".claude/settings.local.json";
@@ -242,6 +247,32 @@ async function resolveGuardProbeArgv(root: string): Promise<string[] | null> {
 }
 
 /**
+ * Factory only: when the hook resolver would run `<root>/packages/cli/dist/index.js`
+ * (no `AGENT_KIT_HOOK_BIN`, no `node_modules/.bin/agent-kit`), compare its build stamp
+ * with `packages/cli/src`. One advisory covers session-start and the guard alike, since
+ * both resolve the same CLI. Silent in consumers, on a fresh dist and on any error.
+ */
+export async function assessFactoryCliDist(
+  rootDir: string,
+  deps: { git?: GitRunner } = {},
+): Promise<string[]> {
+  try {
+    const root = path.resolve(rootDir);
+    const argv = await resolveGuardProbeArgv(root);
+    const dist = path.join(root, "packages", "cli", "dist", "index.js");
+    if (!argv || argv[argv.length - 1] !== dist) return [];
+    const gap = describeCliDistFreshness(await assessCliDistFreshness(root, deps));
+    return gap
+      ? [
+          `Factory hooks (session-start and the PreToolUse guard) run a stale CLI: ${gap}; ${CLI_DIST_STALE_FIX}.`,
+        ]
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Capability probe for the Claude PreToolUse(Bash) guard. Silent when
  * `.claude/settings.json` is absent or unreadable. With the guard marker present, runs
  * the resolved CLI on a force-push to main and requires a `deny` decision; an older
@@ -312,6 +343,7 @@ export async function assessHooksHealth(rootDir: string): Promise<HooksHealthRep
     ...(await assessClaudeMergeAllowGuard(root)),
     ...(await assessGitHooksInstallDrift(root)),
     ...(await assessSignatureGateHook(root)),
+    ...(await assessFactoryCliDist(root)),
     ...(await assessClaudeGuardProbe(root)),
     ...(await assessClaudeCommandAdapters(root)),
   ];

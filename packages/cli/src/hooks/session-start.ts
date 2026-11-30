@@ -3,6 +3,13 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { validateHandoffText } from "../invariants/handoff-schema.js";
 import { stampLastCheckedAt } from "../lifecycle/check-updates.js";
+import {
+  assessCliDistFreshness,
+  CLI_DIST_STALE_FIX,
+  describeCliDistFreshness,
+  factoryRootFromScript,
+  type GitRunner,
+} from "../lifecycle/cli-dist-stamp.js";
 import { loadContextConfig } from "../lifecycle/context-config.js";
 import {
   CHANGELOG_FETCH_TIMEOUT_MS,
@@ -908,6 +915,26 @@ export async function liveAgentsSection(
   }
 }
 
+/**
+ * Factory only: when this process is `<root>/packages/cli/dist/index.js` (the hook
+ * resolver picked the project dist), one line naming a dist built from older source.
+ * One git call per session, never in the guard path; consumers (no packages/cli)
+ * and any error say nothing.
+ */
+export async function factoryCliDistSection(
+  scriptPath: string | null | undefined,
+  deps: { git?: GitRunner } = {},
+): Promise<string | null> {
+  try {
+    const root = factoryRootFromScript(scriptPath ?? undefined);
+    if (!root) return null;
+    const gap = describeCliDistFreshness(await assessCliDistFreshness(root, deps));
+    return gap ? `Factory hooks: ${gap}; ${CLI_DIST_STALE_FIX}.` : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function buildSessionStartAdditionalContext(
   rootDir: string,
   _payload: SessionStartPayload = {},
@@ -919,11 +946,19 @@ export async function buildSessionStartAdditionalContext(
     updateNotice?: UpdateNoticeOptions;
     /** Consumer host; `pi` adds the numbered-list HITL section after the hard rules. */
     host?: SessionStartHookFormat;
+    /** Running CLI script (default `process.argv[1]`); null skips the factory dist check. */
+    cliScript?: string | null;
+    /** Git seam for the factory dist check. */
+    git?: GitRunner;
   } = {},
 ): Promise<{ additional_context: string }> {
   const root = path.resolve(rootDir);
   // Started first so the roster's ps / git shell-outs overlap the other sections.
   const liveAgentsPending = liveAgentsSection(root, { collect: deps.liveRoster });
+  const factoryDistPending = factoryCliDistSection(
+    deps.cliScript === undefined ? process.argv[1] : deps.cliScript,
+    { git: deps.git },
+  );
   const handoffPath = path.join(root, HANDOFF_REL);
   const handoffFull = await readFull(handoffPath);
   const handoff = capHandoffExcerpt(handoffFull);
@@ -940,6 +975,9 @@ export async function buildSessionStartAdditionalContext(
 
   const colonyHost = colonyHostSection();
   if (colonyHost) parts.push(colonyHost);
+
+  const factoryDist = await factoryDistPending.catch(() => null);
+  if (factoryDist) parts.push(factoryDist);
 
   // The three spawn-backed nudges run concurrently, each capped by a deadline that
   // kills its children, so one hung check cannot stall sessionStart. parts[] order
