@@ -118,6 +118,8 @@ export function codexSlashPointer(name: string): string {
 export async function codexPrompt(
   workspace: string,
   prompt: string,
+  /** The adapter paragraph for the slash (the `local` backend passes its pi wording). */
+  pointer: (name: string) => string = codexSlashPointer,
 ): Promise<{ ok: true; prompt: string } | { ok: false; missing: string }> {
   const m = /^\/([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(prompt.trimStart());
   if (!m?.[1]) return { ok: true, prompt };
@@ -127,7 +129,7 @@ export async function codexPrompt(
   } catch {
     return { ok: false, missing: rel };
   }
-  return { ok: true, prompt: `${codexSlashPointer(m[1])}\n\n${prompt}` };
+  return { ok: true, prompt: `${pointer(m[1])}\n\n${prompt}` };
 }
 
 type Json = Record<string, unknown>;

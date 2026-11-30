@@ -6252,7 +6252,7 @@ function personaOptionHtml(selected) {
 
 /* Model roles (roles key; docs/model-roles-capability-matrix.md). Empty = not set:
    the field is cleared and the command default or the Audits section applies. */
-const ROLE_WORKER_BACKEND_OPTIONS = ['auto', 'claude', 'cursor-agent', 'codex', 'openrouter', 'cursor-acp'];
+const ROLE_WORKER_BACKEND_OPTIONS = ['auto', 'claude', 'cursor-agent', 'codex', 'openrouter', 'cursor-acp', 'local'];
 const ROLE_REVIEWER_BACKEND_OPTIONS = ['auto', 'claude', 'cursor-agent'];
 const ROLE_REVIEWER_SCOPE_OPTIONS = ['off', 'tick', 'plan'];
 const ROLE_MODEL_SUGGESTIONS = [
@@ -6315,12 +6315,12 @@ function renderRolesFieldset(cfg) {
             <select id="config-role-worker-backend" name="roleWorkerBackend" data-focus-key="config-role-worker-backend">
               ${roleSelectHtml(ROLE_WORKER_BACKEND_OPTIONS, worker.backend, 'Not set (command default)')}
             </select>
-            <span class="config-hint">codex, openrouter and cursor-acp bill their own accounts and never fall back to another backend.</span>
+            <span class="config-hint">codex, openrouter and cursor-acp bill their own accounts and never fall back to another backend. local runs a model on this machine (pi) and never falls back to a paid one.</span>
           </div>
           <div class="config-row">
             <label for="config-role-worker-model">Worker model</label>
             <input type="text" id="config-role-worker-model" name="roleWorkerModel" list="config-role-model-suggestions" value="${escapeAttr(worker.model || '')}" maxlength="128" placeholder="backend default" data-focus-key="config-role-worker-model" />
-            <span class="config-hint">Alias or full id for the worker backend. cursor-acp cannot select a model.</span>
+            <span class="config-hint">Alias or full id for the worker backend. cursor-acp cannot select a model. local takes &lt;source&gt;:&lt;id&gt; from agent-kit models.</span>
           </div>
           <div class="config-row">
             <label for="config-role-subworker-model">Subworker model</label>

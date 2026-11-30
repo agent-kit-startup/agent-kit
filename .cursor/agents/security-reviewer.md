@@ -1,6 +1,6 @@
 ---
 name: security-reviewer
-description: Review auth, PII, secrets, injection, logging. Modes: secure-by-default, passive detection, on-demand report. Use before merge, in PRs, or when asked.
+description: "Review auth, PII, secrets, injection, logging. Modes: secure-by-default, passive detection, on-demand report. Use before merge, in PRs, or when asked."
 model: inherit
 readonly: true
 rules:

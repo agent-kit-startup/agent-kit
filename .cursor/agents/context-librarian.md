@@ -1,6 +1,6 @@
 ---
 name: context-librarian
-description: Working memory: summarize, update Context Pack and handoff. Use for long tasks, at end of phase or when context is getting full.
+description: "Working memory: summarize, update Context Pack and handoff. Use for long tasks, at end of phase or when context is getting full."
 model: inherit
 readonly: false
 rules:

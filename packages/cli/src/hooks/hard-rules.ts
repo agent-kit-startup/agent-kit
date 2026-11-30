@@ -14,6 +14,16 @@ export const HARD_RULES = `# Agent Kit session hard rules (manual mode default)
 11. **HANDOFF machine fields are bullet fields, not \`##\` headings.** Mission Control parses \`- **Plan:**\`, \`- **Backlog plans:**\`, \`- **Parked plans:**\`, \`- **Run queue:**\` (etc.). Canonical Plan: \`- **Plan:** \\\`name.plan.md\\\`\` or \`none\`. Nested backlog/parked rows: \`- \\\`other.plan.md\\\`\`. Never invent \`## Backlog plans\` / \`## Parked plans\` / \`## Run queue\` headings in place of those fields (Checklist / Current mission go empty or idle).
 12. **Plans inventory is index + HANDOFF.** \`/continue-plan\`, \`/run-plan-all\`, and Broad Intake read \`.cursor/context/plan-index.json\` and \`.cursor/HANDOFF.md\` only. Do not glob \`.cursor/plans/*.plan.md\`. Named single-file reads of a known basename remain OK. Delegation stays (ADR \`decisions/2026-07-26_command-orchestration-delegation-pattern.md\`).`;
 
+/**
+ * HITL contract for a pi session (ADR 2026-11-28_pi-harness-interactive-surface-extension,
+ * point 6), added after the hard rules when `agent-kit hook session-start --format pi` runs.
+ * pi has no structured question tool, and it loads the repository's CLAUDE.md, whose HITL line
+ * names Claude Code's question tool; this section tells the agent which path applies in pi.
+ */
+export const PI_HOST_HITL = `## Host: pi (HITL is the numbered list)
+
+This session runs in pi, which has no structured question tool. Wherever these rules, a slash command, a skill, AGENTS.md or CLAUDE.md say to confirm or ask through Ask questions, an Ask or a question tool, use the numbered-list fallback instead: print one line \`HITL_GATE: <ask-id> | <label 1> | <label 2> | ...\` immediately followed by the same labels as one numbered list, one list per message, then WAIT for the operator's answer (ask-id and labels: \`.cursor/skills/core/hitl-gates/SKILL.md\`). Skip or cancel means stop. Never \`/git-prod\` without the operator's explicit yes.`;
+
 // EXT-202: hint stays unconditional; /dogfood is an L0 artifact (EXT-201), so
 // consumers receive the command file and the inbox copy is accurate without a
 // lane-conditional guard (EXT-212 documents that resolution).

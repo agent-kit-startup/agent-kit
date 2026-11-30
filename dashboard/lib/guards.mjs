@@ -595,6 +595,7 @@ export const ROLE_CAPABILITIES = Object.freeze({
   codex: Object.freeze({ workerModel: true, subworkerModel: false, reviewer: false }),
   openrouter: Object.freeze({ workerModel: true, subworkerModel: false, reviewer: false }),
   "cursor-acp": Object.freeze({ workerModel: false, subworkerModel: false, reviewer: false }),
+  local: Object.freeze({ workerModel: true, subworkerModel: false, reviewer: false }),
 });
 
 /** roles.worker.backend values: auto plus every kit backend id. */

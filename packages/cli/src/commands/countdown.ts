@@ -48,7 +48,7 @@ import {
   REVIEW_PACK_SLASH,
   reviewBackendMessage,
 } from "../plan-loop/review-job.js";
-import { parseAgentStopLine } from "../plan-loop/sentinel.js";
+import { isNoProgressLine, NO_PROGRESS_REASON, parseAgentStopLine } from "../plan-loop/sentinel.js";
 import { parseResultLine } from "../plan-loop/stream-render.js";
 import { ensurePathIgnored } from "../utils/git-local-exclude.js";
 import { ensureLoopLogsDir, runnerStatePaths } from "../utils/kit-paths.js";
@@ -76,7 +76,10 @@ export const COUNTDOWN_EXIT = {
    * does not cover the job: waits for the operator.
    */
   pending: 2,
-  /** Circuit's Dead: failed, stalled, over the window, dirty tree, fetch failed. */
+  /**
+   * Circuit's Dead: failed, stalled, over the window, dirty tree, fetch
+   * failed, or a tick that reported `continue` without progress.
+   */
   circuitsDead: 3,
   /**
    * Needs operator: the tick ended because the agent requested a stop (a
@@ -108,9 +111,19 @@ export interface CountdownResultRecord {
   /**
    * What the job's agent sessions reported spending, in USD (as printed by the
    * job, so rounded to cents above $0.10), or null when nothing was reported
-   * (no job ran, or a backend that reports no cost). Never a guess.
+   * (no job ran, or a backend that reports no cost) or when any session's cost
+   * could not be priced (`cost_basis: "unknown"`). Never a guess.
    */
   cost_usd: number | null;
+  /**
+   * The figure the job's sessions reported, priced or not (claude prints a
+   * `total_cost_usd` even for a model it cannot price), summed the same way;
+   * null when nothing was reported. Equal to `cost_usd` when every session was
+   * priced. A budget caller that wants a conservative ceiling sums this field.
+   */
+  cost_usd_reported: number | null;
+  /** `unknown` when any session's cost could not be priced, else null. */
+  cost_basis: "unknown" | null;
 }
 
 /** 0 ok; 2 and 5 wait for the operator; 3 and a usage error (1) are broken. */
@@ -152,30 +165,62 @@ export function createAgentStopWatcher(): {
   };
 }
 
+/** A job's spend as {@link createCostWatcher} read it. */
+export interface WatchedCost {
+  /** The reported total, or null when any figure was unpriced (or none was printed). */
+  costUsd: number | null;
+  /** The reported total, priced or not; null when no result line carried a figure. */
+  reportedUsd: number | null;
+  /** `unknown` once any result line said `cost unknown`. */
+  costBasis: "unknown" | null;
+}
+
 /**
  * The job's spend, read from the result lines its agent sessions printed
  * (`parseResultLine`). Sessions add up (ticks, a post-tick review); within one
- * session a `session total` cost replaces the session's previous one, since
+ * session a `session total` figure replaces the session's previous one, since
  * claude reports a running total. A running total never shrinks, so a
- * `session total` line below the previous cost is added instead: a line the
- * agent prints itself can inflate the figure, never lower it. Null when no
- * result line carried a cost.
+ * `session total` line below the previous figure is added instead: a line the
+ * agent prints itself can inflate the figure, never lower it.
+ *
+ * Every figure is summed, priced or not, into `reportedUsd`. One `cost
+ * unknown` line (claude could not price the model) makes `costUsd` null for
+ * the whole job, never a partial sum, and `costBasis` `unknown`. So a line the
+ * agent prints itself can, at most, turn `costUsd` into null with the reported
+ * figure kept beside it; it can never produce a lower number.
  */
 export function createCostWatcher(): {
   push(text: string): void;
   costUsd(): number | null;
+  cost(): WatchedCost;
 } {
   let total = 0;
   let seen = false;
+  let unpriced = false;
   let last: number | null = null;
   let partial = "";
   const take = (line: string) => {
     const hit = parseResultLine(line);
-    if (hit === null || hit.costUsd === null) return;
-    const replaces = hit.sessionTotal && last !== null && hit.costUsd >= last;
-    total += replaces && last !== null ? hit.costUsd - last : hit.costUsd;
-    last = hit.costUsd;
+    if (hit === null) return;
+    if (hit.costBasis === "unknown") unpriced = true;
+    const figure = hit.reportedUsd;
+    if (figure === null) return;
+    const replaces = hit.sessionTotal && last !== null && figure >= last;
+    total += replaces && last !== null ? figure - last : figure;
+    last = figure;
     seen = true;
+  };
+  const cost = (): WatchedCost => {
+    if (partial) {
+      take(partial);
+      partial = "";
+    }
+    const reportedUsd = seen ? Math.round(total * 1e6) / 1e6 : null;
+    return {
+      costUsd: unpriced ? null : reportedUsd,
+      reportedUsd,
+      costBasis: unpriced ? "unknown" : null,
+    };
   };
   return {
     push(text) {
@@ -183,20 +228,35 @@ export function createCostWatcher(): {
       partial = lines.pop() ?? "";
       for (const line of lines) take(line);
     },
-    costUsd() {
-      if (partial) {
-        take(partial);
-        partial = "";
-      }
-      return seen ? Math.round(total * 1e6) / 1e6 : null;
+    costUsd: () => cost().costUsd,
+    cost,
+  };
+}
+
+/** Whether the child `run-plan` printed its no-progress stop line ({@link isNoProgressLine}). */
+export function createNoProgressWatcher(): {
+  push(text: string): void;
+  seen(): boolean;
+} {
+  let hit = false;
+  let partial = "";
+  return {
+    push(text) {
+      const lines = (partial + text).split("\n");
+      partial = lines.pop() ?? "";
+      if (lines.some(isNoProgressLine)) hit = true;
     },
+    seen: () => hit || (partial !== "" && isNoProgressLine(partial)),
   };
 }
 
 /** Gitignored per-fire spend ledger (KIT_OWNED_IGNORE_PATTERNS), append-only NDJSON. */
 export const COST_LEDGER_RELPATH = ".cursor/context/cost-ledger.ndjson";
 
-/** One ledger line. Field order is the written order; null where unknown. */
+/**
+ * One ledger line. Field order is the written order; null where unknown. A
+ * later field is appended, never inserted.
+ */
 export interface CostLedgerEntry {
   /** ISO 8601 time of the fire. */
   at: string;
@@ -213,6 +273,10 @@ export interface CostLedgerEntry {
   output_tokens: number | null;
   exit: number;
   outcome: CountdownOutcome;
+  /** See {@link CountdownResultRecord.cost_usd_reported}. */
+  cost_usd_reported: number | null;
+  /** See {@link CountdownResultRecord.cost_basis}. */
+  cost_basis: "unknown" | null;
 }
 
 export function formatCostLedgerLine(entry: CostLedgerEntry): string {
@@ -602,7 +666,7 @@ interface CountdownEnd {
   job?: string;
   backend?: string | null;
   model?: string | null;
-  costUsd?: number | null;
+  cost?: WatchedCost;
 }
 
 function positive(raw: string | number, flag: string, integer: boolean): number | string {
@@ -636,7 +700,9 @@ export async function executeCountdown(
     plan: end.plan ?? null,
     todo: end.todo ?? null,
     exit: end.exitCode,
-    cost_usd: end.costUsd ?? null,
+    cost_usd: end.cost?.costUsd ?? null,
+    cost_usd_reported: end.cost?.reportedUsd ?? null,
+    cost_basis: end.cost?.costBasis ?? null,
   };
   if (end.exitCode !== COUNTDOWN_EXIT.usage && end.job) {
     const failed = await appendCostLedger({
@@ -656,6 +722,8 @@ export async function executeCountdown(
         output_tokens: null,
         exit: result.exit,
         outcome: result.outcome,
+        cost_usd_reported: result.cost_usd_reported,
+        cost_basis: result.cost_basis,
       },
     });
     if (failed !== null) {
@@ -840,7 +908,6 @@ async function runCountdown(
         reason: refusal,
         plan,
         ...ledger,
-        costUsd: null,
         ...(logPath ? { logPath } : {}),
       };
     }
@@ -896,10 +963,12 @@ async function runCountdown(
   // it. Cost is read from every job: the spend is real, and injected text can
   // only inflate the figure (see createCostWatcher), never lower it.
   const stopWatch = runsTick ? createAgentStopWatcher() : null;
+  const noProgressWatch = runsTick ? createNoProgressWatcher() : null;
   const costWatch = createCostWatcher();
   const emitJob = (out: string) => {
     if (!out) return;
     stopWatch?.push(out);
+    noProgressWatch?.push(out);
     costWatch.push(out);
     write(out);
     toLog(out);
@@ -948,12 +1017,18 @@ async function runCountdown(
     needsOperator: stopReason !== null && !planExhausted,
   });
 
+  // A tick that printed `continue` and changed nothing exits 1 from run-plan
+  // (agent-kit-dev#1654); its line names the cause. The exit code alone
+  // decides Circuit's Dead, the line only the wording.
+  const noProgress = end.code === 1 && noProgressWatch?.seen() === true;
   // The child lands its own gate stops and failures (`--land-on-gate`); a
   // killed or crashed child that left no entry is landed here, so Circuit's
   // Dead is never swallowed.
   const deadReason = end.circuitsDead
     ? `Circuit's Dead: ${end.circuitsDead === "window" ? `window of ${windowMin} min exceeded` : `no stream event for ${stallMin} min`}`
-    : `Circuit's Dead: job exited with ${end.code === null ? `signal ${end.signal ?? "unknown"}` : `code ${end.code}`}`;
+    : noProgress
+      ? `Circuit's Dead: ${NO_PROGRESS_REASON} (job exited with code 1)`
+      : `Circuit's Dead: job exited with ${end.code === null ? `signal ${end.signal ?? "unknown"}` : `code ${end.code}`}`;
   if (exitCode === COUNTDOWN_EXIT.circuitsDead && !pendingGrew) {
     const reason = deadReason;
     const outcome: GateExitOutcome = {
@@ -998,7 +1073,7 @@ async function runCountdown(
     plan,
     todo,
     ...ledger,
-    costUsd: costWatch.costUsd(),
+    cost: costWatch.cost(),
     ...(logPath ? { logPath } : {}),
   };
 }
@@ -1007,7 +1082,7 @@ export const countdownCommand = defineCommand({
   meta: {
     name: "countdown",
     description:
-      "Countdown: one-shot launcher for a cron/systemd timer. Runs one headless job (tick, dispatch or review) with --no-hitl --land-on-gate; refused while a gate exit is pending or when --budget-remaining does not cover it. Exit 0 done, 2 gate, findings or budget pending, 3 Circuit's Dead, 5 the agent requested a stop (needs operator). Each fire appends one line to .cursor/context/cost-ledger.ndjson; the last stdout line is AGENT_KIT_RESULT {json}. Never git-prod.",
+      "Countdown: one-shot launcher for a cron/systemd timer. Runs one headless job (tick, dispatch or review) with --no-hitl --land-on-gate; refused while a gate exit is pending or when --budget-remaining does not cover it. Exit 0 done, 2 gate, findings or budget pending, 3 Circuit's Dead (failed, stalled, or a tick that reported continue without progress), 5 the agent requested a stop (needs operator). Each fire appends one line to .cursor/context/cost-ledger.ndjson (cost_usd null when the model could not be priced; cost_usd_reported keeps the reported figure); the last stdout line is AGENT_KIT_RESULT {json}. Never git-prod.",
   },
   args: {
     cwd: {

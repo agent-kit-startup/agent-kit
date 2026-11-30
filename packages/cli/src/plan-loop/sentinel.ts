@@ -173,6 +173,31 @@ export function parseAgentStopLine(line: string): string | null {
   return m[1]?.trim() || "requested by agent";
 }
 
+/** End reason of a tick that printed `continue` and changed nothing (agent-kit-dev#1654). */
+export const NO_PROGRESS_REASON = "tick reported continue without progress";
+
+/**
+ * The terminal line `run-plan` prints when it stops on a `continue` tick that
+ * lowered no pending count and left the plan and HANDOFF byte-identical.
+ * `agent-kit countdown` reads it back to name the cause of its Circuit's Dead
+ * (the exit code comes from the child's exit, never from this line).
+ */
+export function formatNoProgressLine(input: {
+  before: number;
+  after: number;
+  log: string;
+}): string {
+  return `Tick reported continue without progress (pending ${input.before} -> ${input.after}; plan and HANDOFF unchanged) - stopping for safety. See log: ${input.log}`;
+}
+
+const NO_PROGRESS_LINE_RE =
+  /^Tick reported continue without progress \(pending \d+ -> \d+; plan and HANDOFF unchanged\) - stopping for safety\./;
+
+/** Whether a line is a {@link formatNoProgressLine} line (anchored at the line start). */
+export function isNoProgressLine(line: string): boolean {
+  return NO_PROGRESS_LINE_RE.test(line.replace(/\r$/, ""));
+}
+
 /**
  * Sentinel of the last turn the relay watched (`BackendRunResult.lastResult`).
  * Same precedence as `parseSentinelFromLog` on that turn: the result line

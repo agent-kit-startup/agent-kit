@@ -1,6 +1,6 @@
 ---
 name: sql-schema
-description: Create and modify SQL schemas (Postgres) for n8n and agents. Demoted (skill-first): prefer sql-postgres skill; dogfood-only agent for rare Task isolation.
+description: "Create and modify SQL schemas (Postgres) for n8n and agents. Demoted (skill-first): prefer sql-postgres skill; dogfood-only agent for rare Task isolation."
 model: inherit
 readonly: false
 rules:

@@ -135,6 +135,7 @@ describe("backend table", () => {
       "codex",
       "cursor-acp",
       "openrouter",
+      "local",
     ]);
     expect(getBackend("claude")).toBe(claudeBackend);
     expect(getBackend("cursor-agent")).toBe(cursorAgentBackend);

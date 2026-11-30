@@ -77,6 +77,7 @@ describe("detectAgentBackend", () => {
       "codex",
       "cursor-acp",
       "openrouter",
+      "local",
     ]);
   });
 

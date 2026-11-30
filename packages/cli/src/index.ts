@@ -58,6 +58,9 @@ const main = defineCommand({
     validate: () => import("./commands/validate.js").then((m) => m.validateCommand),
     "engine-info": () => import("./commands/engine-info.js").then((m) => m.engineInfoCommand),
     commands: () => import("./commands/commands.js").then((m) => m.commandsCommand),
+    paths: () => import("./commands/paths.js").then((m) => m.pathsCommand),
+    pi: () => import("./commands/pi.js").then((m) => m.piCommand),
+    models: () => import("./commands/models.js").then((m) => m.modelsCommand),
   },
   async run({ rawArgs }) {
     // citty also invokes parent `run` after a subcommand; skip when one was selected.

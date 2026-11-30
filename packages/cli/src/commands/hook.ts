@@ -4,6 +4,7 @@ import {
   formatSessionStartOutput,
   resolveSessionStartFormat,
   SESSION_START_DEGRADED_MESSAGE,
+  type SessionStartHookFormat,
 } from "../hooks/format-session-start.js";
 import { buildPreCompactUserMessage } from "../hooks/pre-compact.js";
 import { readStdinJson } from "../hooks/read-stdin-json.js";
@@ -18,6 +19,7 @@ export interface RunSessionStartHookDeps {
   buildContext?: (
     root: string,
     payload: SessionStartPayload,
+    options: { host: SessionStartHookFormat },
   ) => Promise<{ additional_context: string }>;
 }
 
@@ -39,7 +41,7 @@ export async function runSessionStartHook(
     const buildContext = deps.buildContext ?? buildSessionStartAdditionalContext;
     const payload = await readStdin();
     const root = resolveSessionRoot(payload, path.resolve(cwd));
-    const out = await buildContext(root, payload);
+    const out = await buildContext(root, payload, { host: format });
     return formatSessionStartOutput(out.additional_context, format);
   } catch {
     return formatSessionStartOutput(SESSION_START_DEGRADED_MESSAGE, format);
@@ -49,14 +51,15 @@ export async function runSessionStartHook(
 export const hookCommand = defineCommand({
   meta: {
     name: "hook",
-    description: "Cursor + Claude Code hook adapters (session-start, pre-compact). CLI is SoT.",
+    description:
+      "Cursor, Claude Code and pi hook adapters (session-start, pre-compact). CLI is SoT.",
   },
   subCommands: {
     "session-start": defineCommand({
       meta: {
         name: "session-start",
         description:
-          "Emit sessionStart context (stdin: host payload). --format cursor (default, JSON additional_context) | claude (plain stdout)",
+          "Emit sessionStart context (stdin: host payload). --format cursor (default, JSON additional_context) | claude (plain stdout) | pi (plain stdout, numbered-list HITL)",
       },
       args: {
         cwd: {
@@ -66,7 +69,7 @@ export const hookCommand = defineCommand({
         format: {
           type: "string",
           default: "cursor",
-          description: "cursor (default) | claude",
+          description: "cursor (default) | claude | pi",
         },
       },
       async run({ args }) {

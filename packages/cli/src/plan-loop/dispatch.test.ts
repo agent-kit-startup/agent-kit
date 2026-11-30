@@ -446,6 +446,41 @@ describe("runHeadlessDispatch on claude", () => {
   });
 });
 
+describe("runHeadlessDispatch on local", () => {
+  it("routes to the local backend, never the cursor-agent argv (no model = stop, nothing spawned)", async () => {
+    const spawned: string[] = [];
+    const spawnFn = ((cmd: string) => {
+      spawned.push(cmd);
+      throw new Error("must not spawn");
+    }) as unknown as typeof spawn;
+    await expect(
+      runHeadlessDispatch({
+        backendId: "local",
+        bin: "/usr/bin/pi",
+        workspace: os.tmpdir(),
+        prompt: "/git-staging",
+        logPath: path.join(os.tmpdir(), "agent-kit-dispatch-local.log"),
+        spawnFn,
+        log: () => {},
+      }),
+    ).rejects.toThrow(/local backend: --model <source>:<id> is required/);
+    expect(spawned).toEqual([]);
+  });
+
+  it("refuses a review-only session on local", async () => {
+    await expect(
+      runHeadlessDispatch({
+        backendId: "local",
+        bin: "/usr/bin/pi",
+        workspace: os.tmpdir(),
+        prompt: "review",
+        logPath: path.join(os.tmpdir(), "agent-kit-dispatch-local.log"),
+        readOnly: true,
+      }),
+    ).rejects.toThrow(/review-only session runs on claude or cursor-agent only/);
+  });
+});
+
 describe("readCommandFile", () => {
   it("reads .cursor/commands/<slash>.md", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "agent-kit-run-"));

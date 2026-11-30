@@ -6,6 +6,7 @@ import { detectAgentBackend, listDetectBackendIds } from "../plan-loop/detect.js
 import { DRIVER_EVENTS_FORMATS } from "../plan-loop/driver-events.js";
 import { LAND_ON_GATE_DESCRIPTION } from "../plan-loop/gate-exit.js";
 import { HITL_UNANSWERED_EXIT_CODE } from "../plan-loop/hitl-relay.js";
+import { parseLocalModelId } from "../plan-loop/local.js";
 import { loadRolesContext, resolveWorkerRole } from "../plan-loop/model-roles.js";
 import { runPlanLoop } from "../plan-loop/run-loop.js";
 import { logger } from "../utils/logger.js";
@@ -142,6 +143,16 @@ export const runPlanCommand = defineCommand({
 
     let onLimit: AgentBackend | undefined;
     const onLimitId = String(args["on-limit"] ?? "").trim();
+    if (backend.id === "local") {
+      // ADR 2026-11-28 local backend point 2: explicit-only, no fallback, and
+      // `--on-limit` never moves a local run to another (paid) engine.
+      const problem = localRunProblem(worker.model, onLimitId);
+      if (problem) {
+        logger.error(problem);
+        process.exitCode = 1;
+        return;
+      }
+    }
     if (onLimitId) {
       try {
         onLimit = getBackend(onLimitId);
@@ -174,3 +185,12 @@ export const runPlanCommand = defineCommand({
     process.exitCode = code;
   },
 });
+
+/** Setup errors for `--backend local` caught before the loop starts (null = ok). */
+export function localRunProblem(model: string | undefined, onLimitId: string): string | null {
+  if (onLimitId) {
+    return "--on-limit is not available with --backend local: a local run never moves to another engine (it would spend an account and send the repository to a vendor).";
+  }
+  const parsed = parseLocalModelId(model);
+  return parsed.ok ? null : parsed.message;
+}

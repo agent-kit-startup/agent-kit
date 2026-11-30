@@ -573,11 +573,15 @@ describe("result line format and parse (countdown reads the cost back)", () => {
     expect(parseResultLine(formatResultLine(costed))).toEqual({
       status: "success",
       costUsd: 1.23,
+      costBasis: null,
+      reportedUsd: 1.23,
       sessionTotal: false,
     });
     expect(parseResultLine(formatResultLine(costed, { sessionTotal: true }))).toEqual({
       status: "success",
       costUsd: 1.23,
+      costBasis: null,
+      reportedUsd: 1.23,
       sessionTotal: true,
     });
     const small = {
@@ -589,6 +593,8 @@ describe("result line format and parse (countdown reads the cost back)", () => {
     expect(parseResultLine(formatResultLine(small))).toEqual({
       status: "error_max_budget_usd",
       costUsd: 0.0123,
+      costBasis: null,
+      reportedUsd: 0.0123,
       sessionTotal: false,
     });
   });
@@ -598,11 +604,15 @@ describe("result line format and parse (countdown reads the cost back)", () => {
     expect(parseResultLine(formatResultLine(bare))).toEqual({
       status: "success",
       costUsd: null,
+      costBasis: null,
+      reportedUsd: null,
       sessionTotal: false,
     });
     expect(parseResultLine("✦ result success")).toEqual({
       status: "success",
       costUsd: null,
+      costBasis: null,
+      reportedUsd: null,
       sessionTotal: false,
     });
     expect(parseResultLine(`  ${formatResultLine(costed)}`)).toBeNull();
@@ -632,5 +642,68 @@ describe("result line format and parse (countdown reads the cost back)", () => {
       "✦ result success · $1.35 session total · 5 turns",
     ]);
     expect(lines.map((l) => parseResultLine(l)?.sessionTotal)).toEqual([false, true]);
+  });
+
+  // A real claude 2.1.332 result event (agent-kit-dev#1654): llama3.1 behind
+  // ANTHROPIC_BASE_URL, modelUsage costBasis "unknown", total_cost_usd 0.06082.
+  const unpricedEvent = JSON.stringify(
+    JSON.parse(readFileSync(path.join(FIXTURES, "claude-result-cost-basis-unknown.json"), "utf8")),
+  );
+
+  it("an unknown cost basis is parsed as unpriced: no costUsd, the reported figure kept apart", () => {
+    const [event] = parseStreamLine(unpricedEvent);
+    expect(event).toMatchObject({
+      kind: "result",
+      ok: true,
+      status: "success",
+      costBasis: "unknown",
+      reportedCostUsd: 0.06082,
+      turns: 1,
+    });
+    expect((event as { costUsd?: number }).costUsd).toBeUndefined();
+    // The same event without costBasis is priced as before.
+    const priced = JSON.parse(unpricedEvent) as {
+      modelUsage: Record<string, Record<string, unknown>>;
+    };
+    for (const entry of Object.values(priced.modelUsage)) delete entry.costBasis;
+    expect(parseStreamLine(JSON.stringify(priced))[0]).toMatchObject({ costUsd: 0.06082 });
+    expect((parseStreamLine(JSON.stringify(priced))[0] as { costBasis?: string }).costBasis).toBe(
+      undefined,
+    );
+  });
+
+  it("renders an unpriced figure visibly but never as a priced $N; the parser keeps them apart", () => {
+    const stream = `${unpricedEvent}\n${unpricedEvent.replace('"total_cost_usd":0.06082', '"total_cost_usd":0.07')}\n`;
+    const lines = renderAll(stream, PLAIN).trimEnd().split("\n");
+    expect(lines).toEqual([
+      "✦ result success · cost unknown (claude reported $0.0608) · 1m 32s · 1 turn",
+      "✦ result success · cost unknown (claude reported $0.0700 session total) · 1m 32s · 1 turn",
+    ]);
+    expect(lines.map((l) => parseResultLine(l))).toEqual([
+      {
+        status: "success",
+        costUsd: null,
+        costBasis: "unknown",
+        reportedUsd: 0.0608,
+        sessionTotal: false,
+      },
+      {
+        status: "success",
+        costUsd: null,
+        costBasis: "unknown",
+        reportedUsd: 0.07,
+        sessionTotal: true,
+      },
+    ]);
+    const noFigure = { kind: "result", ok: true, status: "success", costBasis: "unknown" } as const;
+    expect(formatResultLine(noFigure)).toBe("✦ result success · cost unknown");
+    expect(parseResultLine(formatResultLine(noFigure))).toMatchObject({
+      costUsd: null,
+      costBasis: "unknown",
+      reportedUsd: null,
+    });
+    // Anchored like a priced line: quoted or indented never matches.
+    expect(parseResultLine(`quoted: ${lines[0]}`)).toBeNull();
+    expect(parseResultLine(`  ${lines[0]}`)).toBeNull();
   });
 });

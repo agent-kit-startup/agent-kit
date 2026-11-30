@@ -12,11 +12,20 @@ export type WhichFn = (bin: string) => Promise<string | null>;
  * `cursor-agent` (`-p`) stays the default Cursor backend.
  * `openrouter` is explicit-only for the same reason as codex: it bills an
  * OpenRouter account through Ori, so picking it must be deliberate.
+ * `local` is explicit-only in the other direction (ADR
+ * 2026-11-28_local-model-backend-pi point 2): a model on this machine may not
+ * finish a tick, so `auto` never picks it, and it never falls back to a paid
+ * engine when pi or the model is missing.
  */
 export const DETECT_ORDER: readonly BackendId[] = ["cursor-agent", "claude"];
 
 /** Backends selectable by name only (never by `auto`). */
-export const EXPLICIT_ONLY_BACKENDS: readonly BackendId[] = ["codex", "cursor-acp", "openrouter"];
+export const EXPLICIT_ONLY_BACKENDS: readonly BackendId[] = [
+  "codex",
+  "cursor-acp",
+  "openrouter",
+  "local",
+];
 
 export const INSTALL_HINTS: Record<BackendId, string> = {
   "cursor-agent":
@@ -29,6 +38,8 @@ export const INSTALL_HINTS: Record<BackendId, string> = {
     "Install the Codex CLI and ensure `codex` is on PATH (https://developers.openai.com/codex/cli).",
   openrouter:
     "Install Ori and ensure `ori` is on PATH, then sign in with `ori login` (OpenRouter credentials). The kit never falls back to a first-party `claude` here: that would bill Anthropic instead of OpenRouter.",
+  local:
+    "Install pi (the coding agent Omarchy opens for local models) and ensure `pi` is on PATH, then pick a model from `agent-kit models` with `--model <source>:<id>`. The kit never falls back to a paid engine here.",
 };
 
 /** The binary each backend resolves on PATH (one backend per binary, except the Cursor pair). */
@@ -38,6 +49,7 @@ export const BACKEND_BIN: Record<BackendId, string> = {
   codex: "codex",
   "cursor-acp": "cursor-agent",
   openrouter: "ori",
+  local: "pi",
 };
 
 export function isBackendId(id: string): id is BackendId {
@@ -46,7 +58,8 @@ export function isBackendId(id: string): id is BackendId {
     id === "claude" ||
     id === "codex" ||
     id === "cursor-acp" ||
-    id === "openrouter"
+    id === "openrouter" ||
+    id === "local"
   );
 }
 

@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { loadManagedHashLedger } from "../lifecycle/overlay.js";
 import {
   CLAUDE_COMMANDS_DIR_REL,
@@ -13,6 +14,8 @@ import {
   MODEL_INVOCATION_DISABLED,
   parseCommandFrontmatter,
   renderClaudeCommandAdapter,
+  unquoteYamlScalar,
+  yamlScalar,
 } from "./claude-command-adapters.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -43,9 +46,81 @@ describe("parseCommandFrontmatter", () => {
     expect(parseCommandFrontmatter("foo", "# no frontmatter\n")).toBeNull();
     expect(parseCommandFrontmatter("foo", "---\nname: foo\n---\nbody\n")).toBeNull();
   });
+
+  it("unquotes a double- or single-quoted description", () => {
+    const double = '---\nname: foo\ndescription: "Cancel a plan: keep the \\"file\\"."\n---\n';
+    expect(parseCommandFrontmatter("foo", double)?.description).toBe(
+      'Cancel a plan: keep the "file".',
+    );
+    const single = "---\nname: foo\ndescription: 'It''s a plan: done.'\n---\n";
+    expect(parseCommandFrontmatter("foo", single)?.description).toBe("It's a plan: done.");
+    expect(unquoteYamlScalar('"')).toBe('"');
+  });
+
+  it("reads every shipped .cursor/commands description exactly as a strict YAML parser does", async () => {
+    const dir = path.join(REPO_ROOT, CURSOR_COMMANDS_DIR_REL);
+    const files = (await readdir(dir)).filter((f) => f.endsWith(".md"));
+    expect(files.length).toBeGreaterThan(20);
+    for (const file of files) {
+      const raw = await readFile(path.join(dir, file), "utf8");
+      const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw)?.[1] ?? "";
+      const strict = (parseYaml(fm) as { description?: string } | null)?.description;
+      expect(parseCommandFrontmatter(file.slice(0, -3), raw)?.description, file).toBe(strict);
+    }
+  });
+});
+
+describe("yamlScalar", () => {
+  it("keeps a safe description plain so existing adapters stay byte-identical", () => {
+    expect(yamlScalar("Run the active plan until it is done or blocked.")).toBe(
+      "Run the active plan until it is done or blocked.",
+    );
+    expect(yamlScalar("Uses a URL like https://x.io/a#b and a.b:c.")).toBe(
+      "Uses a URL like https://x.io/a#b and a.b:c.",
+    );
+  });
+
+  it("quotes anything a strict parser would misread, and round-trips through one", () => {
+    const nasty = [
+      "Archive a parked plan: drop it.",
+      "Trailing colon:",
+      "Has a # comment marker",
+      "[bracketed] start",
+      "* star start",
+      "@at start",
+      "- dash start",
+      "`backtick` start",
+      "'single' start",
+      '"double" start',
+      "true",
+      "No",
+      "null",
+      "~",
+      "1.5",
+      ".inf",
+      " leading space",
+      'Back\\slash and "quotes": both',
+    ];
+    for (const value of nasty) {
+      const line = `description: ${yamlScalar(value)}`;
+      expect(line, value).not.toBe(`description: ${value}`);
+      expect((parseYaml(line) as { description: unknown }).description, value).toBe(value);
+      const raw = `---\n${line}\n---\n`;
+      // The kit reader trims, so only surrounding whitespace may differ.
+      expect(parseCommandFrontmatter("x", raw)?.description, value).toBe(value.trim());
+    }
+  });
 });
 
 describe("renderClaudeCommandAdapter", () => {
+  it("emits a description with `: ` as a quoted scalar that a strict parser accepts", () => {
+    const description = "Archive a parked plan: drop it from the HANDOFF parked list.";
+    const out = renderClaudeCommandAdapter({ name: "archive-plan", description });
+    expect(out).toContain(`description: "${description}"`);
+    const fm = /^---\n([\s\S]*?)\n---/.exec(out)?.[1] ?? "";
+    expect(parseYaml(fm)).toEqual({ description, "disable-model-invocation": true });
+  });
+
   it("is a thin pointer: frontmatter description + read-the-SoT body, no copied content", () => {
     const out = renderClaudeCommandAdapter({ name: "foo", description: "Does the thing." });
     expect(out).toContain("description: Does the thing.");

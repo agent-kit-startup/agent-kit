@@ -31,9 +31,10 @@ export const ROLE_CAPABILITIES: Readonly<Record<BackendId, RoleCapability>> = Ob
   codex: { workerModel: true, subworkerModel: false, reviewer: false },
   openrouter: { workerModel: true, subworkerModel: false, reviewer: false },
   "cursor-acp": { workerModel: false, subworkerModel: false, reviewer: false },
+  local: { workerModel: true, subworkerModel: false, reviewer: false },
 });
 
-/** Model ids: aliases, full ids, OpenRouter `vendor/model`, Cursor `[k=v,...]` parameters. Argv/env only, never a shell. */
+/** Model ids: aliases, full ids, OpenRouter `vendor/model`, Cursor `[k=v,...]` parameters, local `<source>:<id>`. Argv/env only, never a shell. */
 export const ROLE_MODEL_ID = /^[A-Za-z0-9._:/+=,[\]-]{1,128}$/;
 /** Plan `worker_type` values used as `roles.subworker.byWorkerType` keys. */
 export const ROLE_WORKER_TYPE_KEY = /^[a-z0-9][a-z0-9_-]{0,63}$/;

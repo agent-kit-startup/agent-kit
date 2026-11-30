@@ -13,8 +13,11 @@ Verified 2026-11-16 against the installed CLIs (`claude` 2.1.325, `cursor-agent`
 | `codex` (explicit-only) | Supported: `codex exec --model <id>` | Unsupported in the kit (vendor key documented, not wired; warns) | `codex debug models` (JSON catalog) | Unsupported (no review path on codex) |
 | `openrouter` (explicit-only, `ori claude`) | Supported: Ori `--model <openrouter id>` before `--` | Unsupported (warns): Claude Code's variable would need an OpenRouter-mapped id | No listing command in `ori --help`; free text | Unsupported (no review path on Ori) |
 | `cursor-acp` (explicit-only) | Unsupported: the model is not sent over ACP (warns) | Unsupported (warns) | Not applicable | Unsupported (no review path on ACP) |
+| `local` (explicit-only, pi) | Supported and required: `--model <source>:<id>` from `agent-kit models`, mapped to pi's `--provider` / `--model` | Unsupported (warns): pi has no subagents in the tick | `agent-kit models --json` | Unsupported (no review path on pi; a `tick` reviewer runs only on a backend you name) |
 
-Paid backends (`codex`, `cursor-acp`, `openrouter`) stay explicit-only: naming one in `roles.worker.backend` is an explicit choice, and a missing binary fails the run instead of falling back to another billed backend (`packages/cli/src/plan-loop/detect.ts:16-19`).
+Paid backends (`codex`, `cursor-acp`, `openrouter`) stay explicit-only: naming one in `roles.worker.backend` is an explicit choice, and a missing binary fails the run instead of falling back to another billed backend (`EXPLICIT_ONLY_BACKENDS` in `packages/cli/src/plan-loop/detect.ts`). `local` is explicit-only in the other direction: a model on this machine may not finish a tick, so `auto` never picks it, and a missing pi or model stops the run instead of moving it to a paid engine.
+
+> **Small models may not finish a tick.** A `local` tick is the same one-tick contract as every backend, and a model on this machine can miss it: no `LOOP_TICK_RESULT` line, no HANDOFF write, a loop of tool calls, or a provider error. What the loop catches stops the run as a failed tick, never a success: a provider error, an aborted run or a prompt pi refuses (`tick failed`), a non-zero pi exit (`local exited with code N`), no sentinel with no to-do completed (`tick without sentinel and no progress`), and a `LOOP_TICK_RESULT: continue` that lowered no pending count and left the plan and HANDOFF byte-identical (`tick reported continue without progress`, exit 1; under Countdown, Circuit's Dead). What it does not catch: a tick with no sentinel that did complete a to-do continues with a warning, as on every backend; a `continue` tick that touched HANDOFF counts as progress whatever it wrote there; and there is no turn or time cap, so a model that loops runs until you stop it. Check the tick log before trusting a local run with real work.
 
 ## Evidence per backend
 
@@ -50,6 +53,15 @@ Paid backends (`codex`, `cursor-acp`, `openrouter`) stay explicit-only: naming o
 - **Model list.** No models command in `ori --help`; free text.
 - **Reviewer.** No review path.
 
+### local (explicit-only, pi)
+
+- **Worker model.** Required: `--backend local` without `--model` stops before the loop starts. The id is `<source>:<id>` from `agent-kit models` (ADR `2026-11-28_local-model-backend-pi.md` point 4) and must match the role model pattern; an id outside it (a space, `@`, over 128 characters) is refused with a message, never passed on. The backend resolves it through the same discovery at tick start: an unknown id or a model that is not runnable stops the tick naming `agent-kit models`. Omarchy models reach pi through `omarchy-models overlay pi <recipe>` (`--extension <printed path> --provider <printed provider> --model <printed model>`); Ollama, LM Studio and llama.cpp models through a temporary provider extension (`agent-kit-local`, OpenAI-compatible, placeholder key) in a kit-owned temp directory removed after the tick (`packages/cli/src/plan-loop/local.ts`).
+- **Subworker model.** Unsupported: the tick runs one pi session and no subagents; `roles.subworker` warns once.
+- **Model list.** `agent-kit models --json` (section below).
+- **Reviewer.** No review path on pi. With `roles.reviewer.scope: tick`, a local tick is reviewed only when `roles.reviewer.backend` names `claude` or `cursor-agent`; left at `auto` the review is skipped with one warning, so a local run never reaches a paid engine on its own.
+- **Isolation.** pi runs with `--mode rpc --no-session --offline --no-extensions --extension <kit provider> --no-skills --no-prompt-templates --no-approve` and `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1`, `PI_TELEMETRY=0`: no user extension, skill or prompt template adds context, project-local pi files are ignored, no session file is written and nothing starts a network call at startup. `AGENTS.md` / `CLAUDE.md` still load (pi reads them regardless of trust).
+- **No limit escape.** `--on-limit` is refused with `--backend local`, and the loop runs no usage-limit detection on a local tick, so nothing can move it to another engine.
+
 ### cursor-acp (explicit-only)
 
 - **Worker model.** Unsupported: `runCursorAcp` prints "--model is not sent over ACP; the agent's default model runs." (`packages/cli/src/plan-loop/cursor-acp.ts:147`). The ACP page documents no model selection over ACP (https://cursor.com/docs/cli/acp).
@@ -63,3 +75,54 @@ Paid backends (`codex`, `cursor-acp`, `openrouter`) stay explicit-only: naming o
 - Unsupported worker model: rejected by the Config tab, warned and dropped by the CLI.
 - Unsupported subworker model: rejected by the Config tab when the worker backend is pinned, otherwise warned once per run by the CLI.
 - Re-verify the table when a vendor CLI pin moves (`packages/cli/src/plan-loop/vendor-cli-pins.ts`).
+
+## Local models: `agent-kit models`
+
+`agent-kit models [--json]` lists the text models installed on this machine, for the `local` backend and Colony's engine picker (ADR `2026-11-28_local-model-backend-pi.md`, points 4, 5 and 11). It is read-only: it never starts, stops or calls a model, reads no credentials and sends nothing off the machine. The `local` backend (row above) resolves `--model` through the same discovery.
+
+Sources, reported in this order (probed concurrently, 1.5 s timeout each):
+
+| Source (`source`) | How it is read | What is listed |
+|---|---|---|
+| `omarchy` | `omarchy-models status --json`, only when the command is on PATH (run without a shell) | Recipes with `kind: "text"`; label, vendor, context window, endpoint and fit come from Omarchy |
+| `ollama` | `GET http://127.0.0.1:11434/api/tags` | Every local tag, except cloud tags (ending `:cloud` or `-cloud`, or carrying `remote_host`: they run on Ollama's servers) and tags whose `capabilities` lack `completion` (embedding models) |
+| `lmstudio` | `GET http://127.0.0.1:1234/v1/models` | Every id the server lists |
+| `llamacpp` | `GET http://127.0.0.1:8080/v1/models` (llama.cpp server) | Every id the server lists |
+
+Rules:
+
+- **Ids are `<source>:<source id>`**, for example `omarchy:qwen3.8-27b-gufo` or `ollama:llama3.1-8b-32k:latest`. An id made of letters, digits and `._:/+=,[]-`, up to 128 characters, fits the `roles.worker.model` pattern; an id outside that set (a file path with spaces, for example) is still listed as the source reports it, but `--backend local` refuses it.
+- **Loopback only.** Requests go to `127.0.0.1` only, a redirect is never followed, and an Omarchy model whose endpoint is not on loopback (a shared network model) is left out with a note.
+- **Fail open per source.** A missing command, a refused port, a timeout, an HTTP error or bad JSON becomes a note on that source (`sources[].note`) and the other sources still answer. The command exits 0 even when nothing answers; it fails only on a usage error.
+- **State.** `running`: the Omarchy unit is active and running, or an Ollama, LM Studio or llama.cpp server answered (they load a listed model on its first request, so the kit does not call Ollama's `/api/ps`). `stopped`: an Omarchy recipe that fits but is not running. `not-fit`: an Omarchy recipe that does not fit this machine now; `reason` carries Omarchy's `fit_reason`.
+- **Runnable** means pi is on PATH and the state is not `not-fit`. A stopped Omarchy recipe counts as runnable because a run starts it. When pi is missing, every model has `runnable: false` and `reason: "pi not on PATH"` unless it already has a reason.
+- **Context window** is reported only for Omarchy (its `ctx`). Ollama's `details.context_length` is the architecture maximum rather than the context Ollama serves, and the OpenAI-compatible lists carry none, so the field is left out for those sources.
+
+JSON envelope (`schemaVersion` 1):
+
+```json
+{
+  "schemaVersion": 1,
+  "models": [
+    {
+      "id": "omarchy:qwen3.8-27b-gufo",
+      "label": "Qwen3.8 27B",
+      "source": "omarchy",
+      "endpoint": "http://127.0.0.1:11436/v1",
+      "state": "running",
+      "runnable": true,
+      "contextWindow": 262144,
+      "vendor": "qwen"
+    }
+  ],
+  "sources": [
+    { "source": "omarchy", "ok": true },
+    { "source": "ollama", "ok": true },
+    { "source": "lmstudio", "ok": false, "note": "connection refused (127.0.0.1:1234)" },
+    { "source": "llamacpp", "ok": false, "note": "connection refused (127.0.0.1:8080)" }
+  ],
+  "pi": { "found": true }
+}
+```
+
+`endpoint` is always the OpenAI-compatible base ending in `/v1` (Ollama's is `http://127.0.0.1:11434/v1`). Optional fields: `contextWindow`, `vendor`, `reason`. LM Studio's `/v1/models` does not say which ids are embedding models, so one may appear in the list. Code: `packages/cli/src/plan-loop/local-models.ts`.

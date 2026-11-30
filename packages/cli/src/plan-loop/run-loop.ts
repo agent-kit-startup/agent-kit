@@ -1,12 +1,18 @@
+import { createHash } from "node:crypto";
 import { readFile, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import { shouldUseLiveTui, withLiveTui } from "../mission-control/live-run.js";
 import { fileExists } from "../utils/fs.js";
-import { ensureLoopLogsDir, runnerStatePaths, STATE_ROOT_ENV } from "../utils/kit-paths.js";
+import {
+  ensureLoopLogsDir,
+  HANDOFF_REL,
+  runnerStatePaths,
+  STATE_ROOT_ENV,
+} from "../utils/kit-paths.js";
 import { logger } from "../utils/logger.js";
 import { shouldUseVisualMotion, TtySpinner, withCliProgress } from "../welcome/visual-kit.js";
 import type { AgentBackend, BackendId } from "./backends.js";
-import { type DetectResult, detectAgentBackend } from "./detect.js";
+import { type DetectResult, detectAgentBackend, INSTALL_HINTS } from "./detect.js";
 import {
   createDriverAnswerReader,
   createDriverEmitter,
@@ -68,7 +74,9 @@ import {
 } from "./review-job.js";
 import {
   formatAgentStopLine,
+  formatNoProgressLine,
   formatSentinelLine,
+  NO_PROGRESS_REASON,
   resolveTickResultStatus,
   resolveTickSentinel,
   type TickSentinel,
@@ -230,6 +238,21 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+/**
+ * Content fingerprint of a file: sha256 of its bytes, or `absent` when it
+ * cannot be read. The plan and HANDOFF are gitignored, so git state says
+ * nothing about them; a moved or deleted file reads as a change.
+ */
+async function contentHash(file: string): Promise<string> {
+  try {
+    return createHash("sha256")
+      .update(await readFile(file))
+      .digest("hex");
+  } catch {
+    return "absent";
+  }
+}
+
 export async function runPlanLoop(opts: RunPlanLoopOptions): Promise<number> {
   // Runner-owned files (`loop-logs/`, `loop.stop`) follow AGENT_KIT_STATE_ROOT
   // (`.cursor` by default, or `.agent-kit`); plans and HANDOFF stay in `.cursor/`.
@@ -332,6 +355,10 @@ export async function runPlanLoop(opts: RunPlanLoopOptions): Promise<number> {
   }
 
   const pending = async () => countPendingTodos(await readPlan(planPath));
+  // Progress fingerprint of a `continue` tick (agent-kit-dev#1654).
+  const handoffPath = path.join(opts.root, HANDOFF_REL);
+  const fingerprint = async () =>
+    `${await contentHash(planPath)}:${await contentHash(handoffPath)}`;
   landPlan = path.basename(planPath);
   if (statePaths.invalid !== undefined) {
     say(
@@ -442,8 +469,13 @@ export async function runPlanLoop(opts: RunPlanLoopOptions): Promise<number> {
 
     const binary = await opts.backend.resolve();
     if (!binary) {
-      say(`${opts.backend.id} not found on PATH`, "error");
-      return finishRun(1, `${opts.backend.id} not found on PATH`, pendingAtStart);
+      // `local` runs pi: name the binary and say there is no fallback (ADR 2026-11-28 point 2).
+      const missing =
+        opts.backend.id === "local"
+          ? `local backend: pi not found on PATH. ${INSTALL_HINTS.local}`
+          : `${opts.backend.id} not found on PATH`;
+      say(missing, "error");
+      return finishRun(1, missing, pendingAtStart);
     }
 
     const writer = acquirePlanWriterLease(opts.root, "agent-kit run-plan", {
@@ -517,6 +549,15 @@ export async function runPlanLoop(opts: RunPlanLoopOptions): Promise<number> {
         rolesWarned.add(line);
         say(`roles: ${line}`, "warn");
       };
+      // A local tick never reaches a paid engine on its own (ADR
+      // 2026-11-28_local-model-backend-pi point 2): the review runs only on a
+      // reviewer backend the operator named, never on one PATH detection picks.
+      if (tickBackend === "local" && (!reviewer.backend || reviewer.backend === "auto")) {
+        warnOnce(
+          "post-tick review skipped: the tick ran on the local backend and roles.reviewer.backend is not set (set it to claude or cursor-agent to review local ticks on that engine)",
+        );
+        return proceed;
+      }
       const relation = reviewModelRelation(tickModel, reviewer.model);
       if (relation === "identical") {
         warnOnce(
@@ -619,6 +660,8 @@ export async function runPlanLoop(opts: RunPlanLoopOptions): Promise<number> {
         break;
       }
 
+      // The plan and HANDOFF as they were before the agent started.
+      const beforeFingerprint = await fingerprint();
       const logPath = path.join(logDir, `tick-${stamp()}.log`);
       landLogPath = logPath;
       landBackend = backend.id;
@@ -719,6 +762,16 @@ export async function runPlanLoop(opts: RunPlanLoopOptions): Promise<number> {
                 tickAgent =
                   info.pid === undefined ? null : { pid: info.pid, start: procStart(info.pid) };
               },
+              onProgress: (p) =>
+                emit({
+                  type: "model_loading",
+                  tick,
+                  backend: backend.id,
+                  model: p.model,
+                  phase: p.phase,
+                  elapsedMs: p.elapsedMs,
+                  ...(p.detail ? { detail: p.detail } : {}),
+                }),
             })
           : await runTickWithSpinner(`tick ${tick}`, backend, runOpts, opts.plain === true);
         // The tick's agent has exited: a signal between ticks has no one to forward to.
@@ -774,7 +827,10 @@ export async function runPlanLoop(opts: RunPlanLoopOptions): Promise<number> {
       // A vendor usage limit is its own stop, named as such (not "tick
       // failed"): the plan is unchanged and a fresh tick can resume it, on
       // this backend after the reset or on another one (`--on-limit`).
-      limit = detectUsageLimit(logText);
+      // A local model has no vendor usage limit, and its log is whatever the
+      // model printed: no limit detection there, so `--on-limit` can never
+      // move a local run to a paid engine (ADR 2026-11-28 local backend point 2).
+      limit = backend.id === "local" ? null : detectUsageLimit(logText);
       if (limit) {
         const hit = limit;
         const fallback =
@@ -854,6 +910,28 @@ export async function runPlanLoop(opts: RunPlanLoopOptions): Promise<number> {
         banners.tickEnd(`pending: ${after}`);
       }
       endTick(after, sentinel);
+
+      // A tick that says `continue` but lowered no pending count and left the
+      // plan and HANDOFF byte-identical did nothing (a weak model describing
+      // the steps in prose). Stop before any post-tick review, as a failure
+      // with a non-zero exit, so a recurring caller (Countdown: Circuit's
+      // Dead) stops firing instead of spending its fire cap on empty ticks.
+      // A to-do that stays in_progress across ticks updates HANDOFF, so it
+      // continues.
+      if (
+        sentinel.kind === "continue" &&
+        after >= before &&
+        (await fingerprint()) === beforeFingerprint
+      ) {
+        // Always the plain line (Countdown reads it back to name the cause);
+        // a persona banner, when there is one, comes first.
+        if (banners) banners.stop(NO_PROGRESS_REASON);
+        say(formatNoProgressLine({ before, after, log: relLog }));
+        exitCode = 1;
+        endReason = NO_PROGRESS_REASON;
+        landFailed = true;
+        break;
+      }
 
       // Reviewer scope `tick`: review the completed tick before the next one.
       const review = await reviewAfterTick(backend.id, implementerModel);

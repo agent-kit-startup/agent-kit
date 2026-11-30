@@ -23,6 +23,7 @@
 - [Agent Personas contract](personas-contract.md) - persona pack schema, mode defaults, acceptance rules
 - [External plan review](external-plan-review.md) - opt-in Claude Code monitor after plan exhaustion
 - [Claude CLI kit-load](claude-cli-kit-load.md) - thin `CLAUDE.md` plus `/agent-kit` session bootstrap (not audits, not A7)
+- [pi kit surface](pi-kit-surface.md) - opt-in pi extension: kit commands, skills and session context in pi, numbered-list HITL, `agent-kit pi install`
 
 ## Reference
 

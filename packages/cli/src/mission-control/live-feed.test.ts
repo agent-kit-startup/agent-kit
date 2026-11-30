@@ -60,6 +60,22 @@ describe("LiveRunFeed (view model from the recorded claude stream)", () => {
     expect(feed.log.all().some((l) => l.kind === "result")).toBe(true);
   });
 
+  it("an unpriced claude result (costBasis unknown) sets no crew cost; the log line says cost unknown", () => {
+    const unpriced = JSON.stringify(
+      JSON.parse(
+        readFileSync(path.join(FIXTURES, "claude-result-cost-basis-unknown.json"), "utf8"),
+      ),
+    );
+    const feed = new LiveRunFeed({ columns: 120, now: () => 1000, backend: "claude" });
+    feed.feed(`${unpriced}\n`);
+    feed.end();
+    expect(feed.crew.costUsd).toBeUndefined();
+    expect(feed.crew.lastResult).toEqual({ ok: true, status: "success" });
+    expect(
+      feed.log.all().some((l) => l.text.includes("cost unknown (claude reported $0.0608)")),
+    ).toBe(true);
+  });
+
   it("is chunking-agnostic: 7-byte chunks give the same model as one feed", () => {
     const whole = fedWhole();
     const chunked = new LiveRunFeed({ columns: 120, now: () => 1000 });

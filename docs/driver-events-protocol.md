@@ -1,6 +1,6 @@
 # Driver events protocol (`agent-kit run-plan --events ndjson`, `agent-kit run-plan-all --events ndjson`)
 
-**Version:** 1.5.0 (events carry `"v": 1`; `run_start.protocol` carries the full version). A new event type or field is a minor bump; a breaking change bumps `v`. Source: `packages/cli/src/plan-loop/driver-events.ts`; contract tests: `packages/cli/src/plan-loop/driver-events.test.ts`; decision: `.cursor/memory/decisions/2026-10-08_cli-driver-mode-ndjson-events.md`.
+**Version:** 1.6.0 (events carry `"v": 1`; `run_start.protocol` carries the full version). A new event type or field is a minor bump; a breaking change bumps `v`. Source: `packages/cli/src/plan-loop/driver-events.ts`; contract tests: `packages/cli/src/plan-loop/driver-events.test.ts`; decision: `.cursor/memory/decisions/2026-10-08_cli-driver-mode-ndjson-events.md`.
 
 Driver mode lets an app, a script or a CI job drive the headless plan runner over pipes, with no terminal. It is opt-in: without `--events ndjson` the CLI behaves as before.
 
@@ -11,7 +11,7 @@ agent-kit run-plan --backend claude --events ndjson
 - **stdout:** NDJSON events only, one JSON object per line.
 - **stdin:** your answers, one JSON object per line (and, from 1.5.0, a `stop_after_tick` request at any time).
 - **stderr:** human text (the gate prompt as it would appear in a terminal, the relayed stamp, the external-review launcher output). Not part of the contract.
-- **exit code:** unchanged from the terminal runner: `0` when the loop finishes (plan done, tick budget, agent stop, a failed tick, or from 1.5.0 a [stop after the current tick](#stop-after-the-current-tick), named in `run_end.reason`), `1` on a setup failure (no active plan, backend not found, agent failed to start), `4` when a gate ended without a reply, `130` when interrupted.
+- **exit code:** unchanged from the terminal runner: `0` when the loop finishes (plan done, tick budget, agent stop, a failed tick, or from 1.5.0 a [stop after the current tick](#stop-after-the-current-tick), named in `run_end.reason`), `1` on a setup failure (no active plan, backend not found, agent failed to start) or a tick that printed `LOOP_TICK_RESULT: continue` but lowered no pending count and left the plan and HANDOFF byte-identical (`run_end.reason` `tick reported continue without progress`; no event or field changed, so the protocol version stays), `4` when a gate ended without a reply, `130` when interrupted.
 
 The events carry the runner's existing sentinels verbatim (`TICK_PROMPT`, `HITL_GATE:`, `HITL_REPLY:`, `LOOP_TICK_RESULT:`); there is no second dialect.
 
@@ -21,12 +21,13 @@ Every event has `v` (number, `1`), `ts` (ISO 8601) and `type`.
 
 | `type` | Fields | When |
 |--------|--------|------|
-| `run_start` | `protocol` (`"1.5.0"`), `command` (1.2.0: `"run-plan"`), `backend`, `plan` (basename), `pending`, `maxTicks`, `hitl` (`"driver"` or `"off"` under `--no-hitl`) | Once, after the active plan is resolved |
+| `run_start` | `protocol` (`"1.6.0"`), `command` (1.2.0: `"run-plan"`), `backend`, `plan` (basename), `pending`, `maxTicks`, `hitl` (`"driver"` or `"off"` under `--no-hitl`) | Once, after the active plan is resolved |
 | `tick_start` | `tick`, `maxTicks`, `pending`, `log` (tick log path, relative to the project), `prompt` (`TICK_PROMPT`, verbatim), `backend` (1.1.0) | Before each agent starts |
 | `agent_event` | `tick`, `event` (one stream-json object from the agent, after secret redaction) | For every JSON line the agent prints |
 | `agent_text` | `tick`, `text` | For every non-JSON line the agent prints (stderr) |
 | `hitl_gate` | `tick`, `askId`, `labels` (in list order), `detection` (`"sentinel"` or `"fallback"`), `line` (the `HITL_GATE:` line), `usage` (1.4.0: the tokens the backend reported for this tick's session up to the gate, same shape as `tick_end.usage`, or `null`) | The agent ended a turn at a gate and waits for your answer |
 | `tick_end` | `tick`, `backend` (1.1.0), `limit` (1.1.0: `{source, detail}` when the backend stopped on a vendor usage limit, else `null`), `exitCode`, `pendingBefore`, `pendingAfter`, `result` (`{kind, reason?, line}` with the `LOOP_TICK_RESULT:` line, or `null`), `replies` (`[{askId, reply, label, line, at}]`), `stop` (`{askId, cause, message, exitCode}` or `null`), `usage` (1.3.0: see [Token usage](#token-usage)) | After each tick |
+| `model_loading` | `tick`, `backend` (`"local"`), `model` (the kit id, `omarchy:<recipe>`), `phase` (`starting`, `loading`, `ready`, `failed`), `elapsedMs`, `detail` (on `failed`: the reason) | 1.6.0: the `local` backend is starting a stopped model before the tick's agent runs; `loading` repeats every few seconds. Between `tick_start` and the first `agent_event`. A `failed` start ends the tick as failed to start (no fallback engine) |
 | `log` | `level` (`info`, `warn`, `error`), `message` | Status lines the terminal runner would print |
 | `run_end` | `exitCode`, `ticks`, `pending`, `reason` (1.5.0: `stopped by request after tick <n>` after a `stop_after_tick`), `planExhausted`, `usage` (1.3.0: the sum of the ticks' `usage`, or `null` when no tick reported any) | Last event of the run |
 
@@ -56,11 +57,13 @@ Where the numbers come from, per backend:
 | `claude`, `openrouter` | `result.modelUsage` (one entry per model, subagents included) | The session's running total: the last `result` of the tick wins. Input is `inputTokens + cacheReadInputTokens + cacheCreationInputTokens`, cached is `cacheReadInputTokens`. `result.usage` is not used when `modelUsage` is present, because it covers only the main thread's last turn. |
 | `codex` | `turn.completed.usage` | The thread's running total, also after a resume (codex restores it from the session): the last report of the tick wins. `input_tokens` already includes `cached_input_tokens`. |
 | `cursor-agent`, `cursor-acp` | none today | `usage` is `null`. |
+| `local` (pi) | each assistant message's `usage` in pi's rpc stream | Turn by turn: the CLI translates each settled pi turn into a claude-style `result.usage` (`input` + `cacheRead` + `cacheWrite` as input, `cacheRead` as cached, `output`), and the turns add up. |
 
 A stream whose `result` carries a claude-style `usage` (`input_tokens`, `output_tokens`, optional `cache_read_input_tokens` / `cache_creation_input_tokens`) without `modelUsage` is counted turn by turn, and its turns add up. `run_end.usage` is the sum over the ticks (each tick is a new session); for `run-plan-all`, it is the one session's total. A tick that failed to start, and a run interrupted before the agent reported anything, carry `null`.
 
 ## Changelog
 
+- **1.6.0** (additive): the `model_loading` event (the `local` backend starting a stopped model, ADR `2026-11-28_local-model-backend-pi.md` point 7); `local` in the backend fields. Colony's `ENGINE_PROTOCOL_RANGE` must accept 1.6.0 before it relies on the event.
 - **1.5.0** (additive): the inbound `stop_after_tick` message (see [Stop after the current tick](#stop-after-the-current-tick)); `run_end.reason` `stopped by request after tick <n>` with exit `0`.
 - **1.4.0** (additive): optional `source` on the inbound `hitl_reply` (see [Policy pre-answers](#policy-pre-answers)); the stamp `policy pre-answer <n>` in `replies[].reply` and the `HITL_REPLY:` line; `hitl_gate.usage`.
 - **1.3.0** (additive): `tick_end.usage` and `run_end.usage` (see [Token usage](#token-usage)), on `run-plan` and `run-plan-all`.
@@ -183,4 +186,4 @@ There is no `tick_start` or `tick_end`. `queue_state` is a read-only projection 
 
 ## Scope
 
-`agent-kit run-plan` and, from 1.2.0, `agent-kit run-plan-all` (other `agent-kit run <slash>` dispatches have no driver mode). Backends: `claude` (stdin relay), `openrouter` (opt-in: Claude Code through Ori on OpenRouter credentials — `ori claude -- <headless argv>`, so the relay is the `claude` one; explicit-only, never selected by `auto`), `codex` (relay by resuming the codex session per answer; `agent_event` carries a claude-style translation of codex's JSONL, and the raw JSONL is in the tick log; codex does not echo the reply, so the stamp is in `tick_end.replies`), `cursor-acp` (opt-in: Cursor's `agent acp` mode; the reply is the next `session/prompt`, and a `cursor/ask_question` is offered as gate `cursor-ask-question`), `cursor-agent` (`-p`, no input channel: a gate ends the tick with `stop.cause` `no relay`). Never `/git-prod` from the headless runner.
+`agent-kit run-plan` and, from 1.2.0, `agent-kit run-plan-all` (other `agent-kit run <slash>` dispatches have no driver mode). Backends: `claude` (stdin relay), `openrouter` (opt-in: Claude Code through Ori on OpenRouter credentials — `ori claude -- <headless argv>`, so the relay is the `claude` one; explicit-only, never selected by `auto`), `codex` (relay by resuming the codex session per answer; `agent_event` carries a claude-style translation of codex's JSONL, and the raw JSONL is in the tick log; codex does not echo the reply, so the stamp is in `tick_end.replies`), `cursor-acp` (opt-in: Cursor's `agent acp` mode; the reply is the next `session/prompt`, and a `cursor/ask_question` is offered as gate `cursor-ask-question`), `cursor-agent` (`-p`, no input channel: a gate ends the tick with `stop.cause` `no relay`), `local` (opt-in: a model on this machine through pi `--mode rpc`, `--model <source>:<id>` from `agent-kit models`; one pi child per tick, the reply is the next rpc `prompt`, echoed back as a `user` event with `isReplay: true`; `agent_event` carries a claude-style translation of pi's JSONL and the raw JSONL is in the tick log; explicit-only, no fallback, no `--on-limit`; a stopped Omarchy model is started first and reported as `model_loading`). Never `/git-prod` from the headless runner.

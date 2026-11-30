@@ -13,20 +13,27 @@
  * JSON). Emitting plain text CLI-side for `--format claude` means the
  * consumer `.claude/settings.json` command needs no `node -e` JSON-unwrapper:
  * `agent-kit hook session-start --format claude` is directly consumable.
+ *
+ * `--format pi` is plain text like `claude`, for the opt-in pi extension that
+ * appends it to pi's system prompt (ADR
+ * 2026-11-28_pi-harness-interactive-surface-extension, point 2). The context
+ * itself gains the pi HITL section (`PI_HOST_HITL` in hard-rules.ts), added by
+ * `buildSessionStartAdditionalContext` when the host is pi, not here, so the
+ * degraded message stays the one-line notice in every format.
  */
 
-export type SessionStartHookFormat = "cursor" | "claude";
+export type SessionStartHookFormat = "cursor" | "claude" | "pi";
 
 /** Unknown/omitted values fall back to `cursor` (default unchanged). */
 export function resolveSessionStartFormat(value: unknown): SessionStartHookFormat {
-  return value === "claude" ? "claude" : "cursor";
+  return value === "claude" || value === "pi" ? value : "cursor";
 }
 
 export function formatSessionStartOutput(
   additionalContext: string,
   format: SessionStartHookFormat,
 ): string {
-  if (format === "claude") return additionalContext;
+  if (format === "claude" || format === "pi") return additionalContext;
   return JSON.stringify({ additional_context: additionalContext });
 }
 
