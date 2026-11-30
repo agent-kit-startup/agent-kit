@@ -7,6 +7,7 @@ import {
   assessClaudeCommandAdapters,
   assessClaudeGuardProbe,
   assessClaudeMergeAllowGuard,
+  assessFactoryCliDist,
   assessGitHooksInstallDrift,
   assessHooksHealth,
   assessSignatureGateHook,
@@ -193,6 +194,70 @@ describe("assessGitHooksInstallDrift", () => {
       await writeFile(path.join(root, ".git", "hooks", name), body, "utf8");
     }
     expect(await assessGitHooksInstallDrift(root)).toEqual([]);
+  });
+});
+
+describe("assessFactoryCliDist", () => {
+  const SHA = "c".repeat(40);
+  const git = (answer: string | null) => async () => answer;
+
+  beforeEach(() => {
+    vi.stubEnv("AGENT_KIT_HOOK_BIN", "");
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  async function factory(stamp: string | null | undefined): Promise<string> {
+    const root = await mkdtemp(path.join(tmpdir(), "ak-factory-dist-"));
+    const cli = path.join(root, "packages", "cli");
+    await mkdir(path.join(cli, "dist"), { recursive: true });
+    await mkdir(path.join(cli, "src"), { recursive: true });
+    await writeFile(path.join(cli, "dist", "index.js"), "// built\n", "utf8");
+    await writeFile(
+      path.join(cli, "package.json"),
+      JSON.stringify({ name: "@dadado/agent-kit-cli" }),
+      "utf8",
+    );
+    if (stamp !== undefined) {
+      await writeFile(
+        path.join(cli, "dist", "build-stamp.json"),
+        JSON.stringify({ schemaVersion: 1, sourceCommit: stamp, sourceDirty: false, builtAt: "x" }),
+        "utf8",
+      );
+    }
+    return root;
+  }
+
+  it("flags a stale dist for session-start and the guard with the fix", async () => {
+    const tips = await assessFactoryCliDist(await factory(SHA), { git: git("4\n") });
+    expect(tips).toEqual([
+      "Factory hooks (session-start and the PreToolUse guard) run a stale CLI: packages/cli/dist was built from cccccccc and packages/cli/src is 4 commits ahead; run `pnpm build` in packages/cli.",
+    ]);
+  });
+
+  it("flags an unstamped dist", async () => {
+    const tips = await assessFactoryCliDist(await factory(undefined), { git: git(null) });
+    expect(tips).toHaveLength(1);
+    expect(tips[0]).toMatch(/has no build stamp.*run `pnpm build` in packages\/cli\.$/);
+  });
+
+  it("is silent on a fresh dist and when git fails", async () => {
+    expect(await assessFactoryCliDist(await factory(SHA), { git: git("0") })).toEqual([]);
+    expect(await assessFactoryCliDist(await factory(SHA), { git: git(null) })).toEqual([]);
+  });
+
+  it("is silent when the resolver picks node_modules/.bin/agent-kit first", async () => {
+    const root = await factory(undefined);
+    const bin = path.join(root, "node_modules", ".bin");
+    await mkdir(bin, { recursive: true });
+    await writeFile(path.join(bin, "agent-kit"), "#!/bin/sh\n", "utf8");
+    await chmod(path.join(bin, "agent-kit"), 0o755);
+    expect(await assessFactoryCliDist(root, { git: git("4") })).toEqual([]);
+  });
+
+  it("is silent in a consumer (no packages/cli)", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "ak-consumer-"));
+    expect(await assessFactoryCliDist(root, { git: git("4") })).toEqual([]);
   });
 });
 

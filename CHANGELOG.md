@@ -10,6 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+## [6.27.0] - 2026-11-30
+
+### Added
+
+- Contributors: `pnpm build` in `packages/cli` writes `dist/build-stamp.json` with the source commit it was built from. When the repo's hooks run that `packages/cli/dist`, session start adds one line if `packages/cli/src` has commits the build does not include (or the dist has no stamp), with the fix (`pnpm build` in packages/cli), and `agent-kit doctor` reports the same. Projects that install the CLI from npm see no change.
+
 ## [6.26.2] - 2026-11-30
 
 ### Fixed
