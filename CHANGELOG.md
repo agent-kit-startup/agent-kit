@@ -10,6 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+## [6.26.1] - 2026-11-30
+
+### Security
+
+- `agent-kit countdown` now reads a fire's cost only from the result lines its job renders for real result events. Before, text printed during a job (by the agent, a tool, a hook or repository content) could be read as a session result and change the recorded `cost_usd` and `cost_basis`. Countdown now hands each fire's job a random value on stdin (never in the environment), the job's renderer marks its own result lines with it, and Countdown removes it before echoing or logging the output; a result event on an agent CLI's stderr is no longer rendered. `cost_usd` is still `null` when the job really ran a model `claude` could not price, so budget callers sum `cost_usd_reported // cost_usd // 0`. Driver events and the protocol version are unchanged (1.6.0). Details: `docs/consumer-configuration.md`.
+
 ## [6.26.0] - 2026-11-30
 
 ### Added

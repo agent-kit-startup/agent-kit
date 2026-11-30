@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { defineCommand } from "citty";
@@ -41,6 +42,7 @@ import {
   resolveWorkerRole,
 } from "../plan-loop/model-roles.js";
 import { countPendingTodos, readPlan, resolveActivePlanPath } from "../plan-loop/plan-state.js";
+import { createNonceStripper, RESULT_NONCE_STDIN_ENV } from "../plan-loop/result-nonce.js";
 import {
   parseReviewPackMaxBytes,
   REVIEW_BACKENDS,
@@ -177,19 +179,28 @@ export interface WatchedCost {
 
 /**
  * The job's spend, read from the result lines its agent sessions printed
- * (`parseResultLine`). Sessions add up (ticks, a post-tick review); within one
- * session a `session total` figure replaces the session's previous one, since
- * claude reports a running total. A running total never shrinks, so a
- * `session total` line below the previous figure is added instead: a line the
- * agent prints itself can inflate the figure, never lower it.
+ * (`parseResultLine`). Only a line that carries this fire's `nonce` counts:
+ * the child's terminal renderer writes it in front of the result lines it
+ * renders from real `result` events, and nothing else in the child's output
+ * can carry it (the nonce reaches the child on stdin and Countdown strips it
+ * before echoing or logging). A result line printed by the agent, a tool, a
+ * hook or repository content, priced or `cost unknown`, is ignored, so it can
+ * neither null `costUsd` nor change either figure. The parse starts after the
+ * nonce, wherever it sits in the line (an unterminated stderr fragment can
+ * precede it).
  *
- * Every figure is summed, priced or not, into `reportedUsd`. One `cost
- * unknown` line (claude could not price the model) makes `costUsd` null for
- * the whole job, never a partial sum, and `costBasis` `unknown`. So a line the
- * agent prints itself can, at most, turn `costUsd` into null with the reported
- * figure kept beside it; it can never produce a lower number.
+ * Sessions add up (ticks, a post-tick review); within one session a `session
+ * total` figure replaces the session's previous one, since claude reports a
+ * running total. A running total never shrinks, so a `session total` figure
+ * below the previous one is added instead.
+ *
+ * Every figure is summed, priced or not, into `reportedUsd`. One genuine
+ * `cost unknown` line (claude could not price the model) makes `costUsd` null
+ * for the whole job, never a partial sum, and `costBasis` `unknown`;
+ * `reportedUsd` keeps the reported figure, so a budget caller sums
+ * `cost_usd_reported // cost_usd // 0` and fails closed.
  */
-export function createCostWatcher(): {
+export function createCostWatcher(nonce: string): {
   push(text: string): void;
   costUsd(): number | null;
   cost(): WatchedCost;
@@ -200,7 +211,9 @@ export function createCostWatcher(): {
   let last: number | null = null;
   let partial = "";
   const take = (line: string) => {
-    const hit = parseResultLine(line);
+    const at = nonce ? line.indexOf(nonce) : -1;
+    if (at === -1) return;
+    const hit = parseResultLine(line.slice(at + nonce.length));
     if (hit === null) return;
     if (hit.costBasis === "unknown") unpriced = true;
     const figure = hit.reportedUsd;
@@ -369,12 +382,19 @@ export interface JobHandle {
 
 export type SpawnJob = (
   args: readonly string[],
-  opts: { cwd: string; env: NodeJS.ProcessEnv },
+  opts: {
+    cwd: string;
+    /** Carries {@link RESULT_NONCE_STDIN_ENV}: the child reads `resultNonce` from stdin. */
+    env: NodeJS.ProcessEnv;
+    /** This fire's result-line nonce, written to the child's stdin (never env or argv). */
+    resultNonce: string;
+  },
 ) => JobHandle;
 
 /**
  * Spawn this CLI again (`node <cli entry> <args>`) in its own process group,
- * so a kill reaches the agent binary the child started as well.
+ * so a kill reaches the agent binary the child started as well. The fire's
+ * result-line nonce goes to the child's stdin, then stdin ends.
  */
 export const defaultSpawnJob: SpawnJob = (args, opts) => {
   const entry = process.argv[1] ?? "";
@@ -383,8 +403,11 @@ export const defaultSpawnJob: SpawnJob = (args, opts) => {
     cwd: opts.cwd,
     env: opts.env,
     detached: group,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
+  // EPIPE after the child died is not a job failure; its exit code is.
+  child.stdin?.on("error", () => {});
+  child.stdin?.end(`${opts.resultNonce}\n`);
   const listeners: Array<(text: string) => void> = [];
   const emit = (text: string) => {
     for (const l of listeners) l(text);
@@ -947,7 +970,13 @@ async function runCountdown(
     ...(job === "review" && input.includeReviewed ? { includeReviewed: true } : {}),
   });
   say(`starting: agent-kit ${args.join(" ")}`);
-  const handle = (input.spawnJob ?? defaultSpawnJob)(args, { cwd: root, env });
+  // This fire's result-line nonce (see createCostWatcher).
+  const nonce = randomBytes(16).toString("hex");
+  const handle = (input.spawnJob ?? defaultSpawnJob)(args, {
+    cwd: root,
+    env: { ...env, [RESULT_NONCE_STDIN_ENV]: "1" },
+    resultNonce: nonce,
+  });
   const forward = (signal: NodeJS.Signals) => handle.kill(signal);
   const onSigint = () => forward("SIGINT");
   const onSigterm = () => forward("SIGTERM");
@@ -960,18 +989,24 @@ async function runCountdown(
   const jobOut = new RedactingStreamBuffer(redactions);
   // Only a `run-plan` tick prints the agent-stop line; other jobs' output
   // (the review pack derives from untrusted diff content) is never read for
-  // it. Cost is read from every job: the spend is real, and injected text can
-  // only inflate the figure (see createCostWatcher), never lower it.
+  // it. Cost is read from every job, but only from result lines carrying this
+  // fire's nonce (see createCostWatcher): text the agent, a tool or the
+  // repository prints cannot change it. The nonce is stripped before the
+  // output is echoed or logged, so no later session can read it.
   const stopWatch = runsTick ? createAgentStopWatcher() : null;
   const noProgressWatch = runsTick ? createNoProgressWatcher() : null;
-  const costWatch = createCostWatcher();
-  const emitJob = (out: string) => {
-    if (!out) return;
-    stopWatch?.push(out);
-    noProgressWatch?.push(out);
-    costWatch.push(out);
-    write(out);
-    toLog(out);
+  const costWatch = createCostWatcher(nonce);
+  const hideNonce = createNonceStripper(nonce);
+  const emitJob = (out: string, last = false) => {
+    if (out) {
+      stopWatch?.push(out);
+      noProgressWatch?.push(out);
+      costWatch.push(out);
+    }
+    const shown = hideNonce.push(out) + (last ? hideNonce.flush() : "");
+    if (!shown) return;
+    write(shown);
+    toLog(shown);
   };
   let end: SuperviseResult;
   try {
@@ -992,7 +1027,7 @@ async function runCountdown(
       process.off("SIGINT", onSigint);
       process.off("SIGTERM", onSigterm);
     }
-    emitJob(jobOut.flush());
+    emitJob(jobOut.flush(), true);
   }
 
   const after = await readGateExitMarker(root);

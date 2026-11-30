@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { StreamRenderer } from "../plan-loop/stream-render.js";
+import { RESULT_NONCE_STDIN_ENV, takeResultNonce } from "../plan-loop/result-nonce.js";
+import { formatResultLine, StreamRenderer } from "../plan-loop/stream-render.js";
 import { LiveRunFeed } from "./live-feed.js";
 
 const FIXTURES = path.join(
@@ -43,6 +44,28 @@ describe("LiveRunFeed (view model from the recorded claude stream)", () => {
     const got = feed.log.all().map((l) => l.text);
     expect(got).toEqual(expected);
     expect(got.length).toBeGreaterThan(20);
+  });
+
+  it("is unaffected by Countdown's result nonce: result lines and crew cost read as before", () => {
+    const nonce = "0123456789abcdef0123456789abcdef";
+    takeResultNonce({ env: { [RESULT_NONCE_STDIN_ENV]: "1" }, read: () => nonce });
+    try {
+      const feed = new LiveRunFeed({ columns: 120, now: () => 1000, backend: "claude" });
+      feed.feed('{"type":"result","subtype":"success","total_cost_usd":0.5,"num_turns":2}\n');
+      feed.end();
+      const lines = feed.log.all().filter((l) => l.kind === "result");
+      expect(lines.map((l) => l.text)).toEqual([
+        formatResultLine({ kind: "result", ok: true, status: "success", costUsd: 0.5, turns: 2 }),
+      ]);
+      expect(feed.crew.costUsd).toBe(0.5);
+      expect(
+        fedWhole()
+          .log.all()
+          .some((l) => l.text.includes(nonce)),
+      ).toBe(false);
+    } finally {
+      takeResultNonce({ env: {} });
+    }
   });
 
   it("tracks tool calls, the last result, cost, turns and the rate-limit state", () => {

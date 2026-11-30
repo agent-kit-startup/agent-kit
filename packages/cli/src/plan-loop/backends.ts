@@ -207,6 +207,55 @@ export type HitlTransport =
   | { kind: "none"; backend: string };
 
 /** Chunk-to-line translator for `SpawnLoggedOptions.translate`. */
+/** Whether a line is a JSON `result` event (any backend's shape). */
+function isResultEventLine(line: string): boolean {
+  const text = line.trim();
+  if (!text.startsWith("{")) return false;
+  try {
+    const event: unknown = JSON.parse(text);
+    return (
+      typeof event === "object" && event !== null && (event as { type?: unknown }).type === "result"
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A backend's stderr as the renderer and the relay see it: whole lines,
+ * without JSON `result` events. Every backend prints its real result events
+ * on stdout; a result-shaped line on stderr (output of a hook, an MCP server
+ * or another process the CLI passes through) would otherwise be rendered as
+ * a real result line, which `agent-kit countdown` reads the job's cost from.
+ * The log still gets every byte.
+ */
+export function createStderrSinkFilter(): {
+  push(chunk: string | Buffer): string;
+  end(): string;
+} {
+  const decoder = new StringDecoder("utf8");
+  const lines = new LineSplitter();
+  const keep = (line: string, out: string[]) => {
+    if (!isResultEventLine(line)) out.push(`${line}\n`);
+  };
+  return {
+    push(chunk) {
+      const out: string[] = [];
+      lines.feed(typeof chunk === "string" ? chunk : decoder.write(chunk), (line) =>
+        keep(line, out),
+      );
+      return out.join("");
+    },
+    end() {
+      const out: string[] = [];
+      lines.feed(decoder.end(), (line) => keep(line, out));
+      const rest = lines.end();
+      if (rest && !isResultEventLine(rest)) out.push(rest);
+      return out.join("");
+    },
+  };
+}
+
 function createLineTranslator(translate: (line: string) => string[]) {
   const decoder = new StringDecoder("utf8");
   const lines = new LineSplitter();
@@ -604,10 +653,21 @@ export function spawnLogged(
       render.feed(text);
       relay?.feed(text);
     };
-    const emit = (text: string | Buffer) => {
+    // The renderer never sees a `result` event from stderr (see
+    // createStderrSinkFilter); the relay reads both streams as before. A
+    // translated backend's results are built by its translator and carry no
+    // cost, so its stream goes through whole.
+    const stderrFilter = translator ? null : createStderrSinkFilter();
+    const emit = (text: string | Buffer, fromStderr: boolean) => {
       if (text.length === 0) return;
       out.write(text);
-      sinks(translator ? translator.push(text) : text);
+      if (translator) {
+        sinks(translator.push(text));
+        return;
+      }
+      const shown = fromStderr && stderrFilter ? stderrFilter.push(text) : text;
+      if (shown.length > 0) render.feed(shown);
+      relay?.feed(text);
     };
     if (options.stdinText !== undefined && !stdinTransport) {
       const stdin = child.stdin;
@@ -640,19 +700,19 @@ export function spawnLogged(
     // No redaction: raw log, byte for byte. With redaction: one
     // chunk-boundary-safe buffer per stream (stdout and stderr interleave in
     // the log exactly as their data events arrive).
-    const buffers: RedactingStreamBuffer[] = [];
-    const tee = (stream: NodeJS.ReadableStream | null | undefined) => {
+    const buffers: Array<{ buffer: RedactingStreamBuffer; fromStderr: boolean }> = [];
+    const tee = (stream: NodeJS.ReadableStream | null | undefined, fromStderr: boolean) => {
       if (!stream) return;
       if (redact.length === 0) {
-        stream.on("data", (chunk: Buffer | string) => emit(chunk));
+        stream.on("data", (chunk: Buffer | string) => emit(chunk, fromStderr));
         return;
       }
       const buffer = new RedactingStreamBuffer(redact);
-      buffers.push(buffer);
-      stream.on("data", (chunk: Buffer | string) => emit(buffer.push(chunk)));
+      buffers.push({ buffer, fromStderr });
+      stream.on("data", (chunk: Buffer | string) => emit(buffer.push(chunk), fromStderr));
     };
-    tee(child.stdout);
-    tee(child.stderr);
+    tee(child.stdout, false);
+    tee(child.stderr, true);
 
     // The raw spawn error is not kept as `cause`: its message may carry the
     // secret, and util.inspect prints causes verbatim.
@@ -661,7 +721,9 @@ export function spawnLogged(
       reject(redactedError(err));
     });
     child.on("close", (code) => {
-      for (const buffer of buffers) emit(buffer.flush());
+      for (const { buffer, fromStderr } of buffers) emit(buffer.flush(), fromStderr);
+      const stderrRest = stderrFilter?.end() ?? "";
+      if (stderrRest) render.feed(stderrRest);
       if (translator) sinks(translator.end());
       render.end();
       relay?.finish();

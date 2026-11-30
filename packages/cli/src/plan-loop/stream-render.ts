@@ -21,6 +21,7 @@ import {
   shouldUseWelcomeColor,
   withKoloristColor,
 } from "../welcome/visual-kit.js";
+import { resultNonce } from "./result-nonce.js";
 import { oneLine, parseStreamLine, type StreamEvent } from "./stream-events.js";
 
 /** Sink for the terminal side of a backend tee. */
@@ -38,6 +39,13 @@ export interface StreamRendererOptions {
   env?: NodeJS.ProcessEnv;
   /** Terminal width for one-line summaries (default: process.stdout.columns or 80). */
   columns?: number;
+  /**
+   * Written in front of every result line rendered from a real `result`
+   * event (see result-nonce.ts). Default: the nonce this process took at
+   * startup, and only when `write` is the default stdout writer, which is
+   * what `agent-kit countdown` reads; a custom writer gets none.
+   */
+  resultNonce?: string;
 }
 
 /** A held partial line longer than this is discarded unrendered (the log keeps it). */
@@ -75,7 +83,12 @@ function formatCost(usd: number): string {
 
 type ResultEvent = Extract<StreamEvent, { kind: "result" }>;
 
-/** Start of a rendered result line. `agent-kit countdown` reads these lines back. */
+/**
+ * Start of a rendered result line. `agent-kit countdown` reads these lines
+ * back, but only those {@link StreamRenderer} prefixed with the fire's nonce
+ * (result-nonce.ts): assistant text is printed verbatim, so the same text can
+ * appear in any other line.
+ */
 export const RESULT_LINE_HEAD = `${SPACE_MARKS.star} result `;
 /**
  * Marks the cost of a later result event in the same stream: claude's
@@ -247,8 +260,10 @@ export class StreamRenderer implements StreamSink {
   private readonly write: (text: string) => void;
   private readonly color: boolean;
   private readonly columns: number;
+  private readonly nonce: string;
 
   constructor(opts: StreamRendererOptions = {}) {
+    this.nonce = opts.resultNonce ?? (opts.write === undefined ? (resultNonce() ?? "") : "");
     this.write = opts.write ?? ((text) => process.stdout.write(text));
     this.color = shouldUseWelcomeColor({
       stdoutIsTTY: opts.isTTY ?? Boolean(process.stdout.isTTY),
@@ -311,7 +326,9 @@ export class StreamRenderer implements StreamSink {
         continue;
       }
       this.closeText();
-      this.write(`${rendered}\n`);
+      // Only here does a line come from a real `result` event: the nonce
+      // marks it for countdown, which ignores result lines without it.
+      this.write(`${event.kind === "result" ? this.nonce : ""}${rendered}\n`);
     }
   }
 

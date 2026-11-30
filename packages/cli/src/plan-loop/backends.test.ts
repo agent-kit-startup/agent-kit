@@ -582,8 +582,10 @@ describe("claudeBackend.run", () => {
     const logPath = await tmpLog();
     const spawnFn = mockSpawn({
       exitCode: 0,
-      stdout: `{"type":"system","bearer":"${TOKEN}","url":"${BASE_URL}"}\n{"type":"assistant","message":{"content":[{"type":"text","text":"bearer ${TOKEN} at ${BASE_URL}"}]}}\n`,
-      stderr: `warn: ${TOKEN}\n{"type":"result","result":"LOOP_TICK_RESULT: continue"}\n`,
+      // claude prints its result event on stdout; a result-shaped line on
+      // stderr is never rendered (createStderrSinkFilter).
+      stdout: `{"type":"system","bearer":"${TOKEN}","url":"${BASE_URL}"}\n{"type":"assistant","message":{"content":[{"type":"text","text":"bearer ${TOKEN} at ${BASE_URL}"}]}}\n{"type":"result","result":"LOOP_TICK_RESULT: continue"}\n`,
+      stderr: `warn: ${TOKEN}\n`,
     });
     const log = vi.fn();
     const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
