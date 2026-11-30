@@ -57,6 +57,45 @@ export interface ClaudeCommandAdapterResult {
   status: ClaudeCommandAdapterStatus;
 }
 
+/**
+ * Value of a single-line YAML scalar: a double-quoted value is unescaped (JSON escapes, the
+ * subset the kit writes), a single-quoted one has `''` folded to `'`, a plain one is as-is.
+ */
+export function unquoteYamlScalar(value: string): string {
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (typeof parsed === "string") return parsed;
+    } catch {
+      // Not JSON-compatible: fall back to dropping the quotes.
+    }
+    return value.slice(1, -1);
+  }
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+    return value.slice(1, -1).replace(/''/g, "'");
+  }
+  return value;
+}
+
+/**
+ * True when `value` can be written as a plain YAML scalar and read back as the same string.
+ * Conservative: anything a strict parser could read as another type or structure is quoted.
+ */
+export function isPlainYamlSafe(value: string): boolean {
+  if (value === "" || value !== value.trim()) return false;
+  if (/[\n\r\t]/.test(value)) return false;
+  if (/: |:$| #/.test(value)) return false;
+  if (/^[-?:,[\]{}#&*!|>'"%@`]/.test(value)) return false;
+  if (/^(?:~|null|true|false|yes|no|on|off|y|n)$/i.test(value)) return false;
+  if (/^[-+]?(?:\.?\d|\.(?:inf|nan)$)/i.test(value)) return false;
+  return true;
+}
+
+/** A `description:` frontmatter value: plain when safe, else double-quoted (JSON escapes). */
+export function yamlScalar(value: string): string {
+  return isPlainYamlSafe(value) ? value : JSON.stringify(value);
+}
+
 /** Minimal frontmatter reader for `---\nname: x\ndescription: y\n---` bodies. */
 export function parseCommandFrontmatter(name: string, raw: string): SourceCommand | null {
   const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
@@ -64,7 +103,7 @@ export function parseCommandFrontmatter(name: string, raw: string): SourceComman
   const body = match[1] ?? "";
   const descMatch = /^description:\s*(.+)$/m.exec(body);
   if (!descMatch) return null;
-  const description = (descMatch[1] ?? "").trim();
+  const description = unquoteYamlScalar((descMatch[1] ?? "").trim()).trim();
   if (!description) return null;
   return { name, description };
 }
@@ -95,7 +134,7 @@ export function renderClaudeCommandAdapter(command: SourceCommand): string {
     ? "disable-model-invocation: true\n"
     : "";
   return `---
-description: ${command.description}
+description: ${yamlScalar(command.description)}
 ${invocation}---
 
 Read \`.cursor/commands/${command.name}.md\` now and follow that contract exactly — it is the source of truth for /${command.name}; this file is only a thin adapter for Claude Code.

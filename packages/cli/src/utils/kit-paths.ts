@@ -10,6 +10,18 @@ import path from "node:path";
 export const HANDOFF_REL = ".cursor/HANDOFF.md";
 
 /**
+ * Skill directories that hold `<name>/SKILL.md` folders, in discovery order: kit core skills,
+ * project-owned domain skills, and registry skills installed with `agent-kit add`
+ * (`skillTargetDir` puts every non-core registry skill under `community`). Read by
+ * `agent-kit paths` so a host adapter (the pi extension) never names these paths itself.
+ */
+export const SKILL_DIRS_REL = [
+  ".cursor/skills/core",
+  ".cursor/skills/domain",
+  ".cursor/skills/community",
+] as const;
+
+/**
  * Runner state root (ADR 2026-10-08 mission-control-embeddable-contract,
  * Amend 2): where the headless runner keeps the files it owns, `loop-logs/`
  * and `loop.stop`.

@@ -36,6 +36,7 @@ import {
 } from "./hitl-relay.js";
 import { QUEUE_LEASE_RELPATH } from "./queue-lease.js";
 import { runPlanLoop, TICK_PROMPT } from "./run-loop.js";
+import { isNoProgressLine, NO_PROGRESS_REASON } from "./sentinel.js";
 
 type SpawnFn = typeof spawn;
 
@@ -140,7 +141,7 @@ const STOP_AFTER_TICK = JSON.stringify({ type: "stop_after_tick" });
 describe("driver protocol (contract pins)", () => {
   it("pins the protocol version and the event type set", () => {
     expect(DRIVER_PROTOCOL_MAJOR).toBe(1);
-    expect(DRIVER_PROTOCOL_VERSION).toBe("1.5.0");
+    expect(DRIVER_PROTOCOL_VERSION).toBe("1.6.0");
     expect([...DRIVER_EVENT_TYPES]).toEqual([
       "run_start",
       "queue_state",
@@ -149,6 +150,7 @@ describe("driver protocol (contract pins)", () => {
       "agent_text",
       "hitl_gate",
       "tick_end",
+      "model_loading",
       "log",
       "run_end",
     ]);
@@ -685,7 +687,7 @@ describe("run-plan driver mode end to end (fake claude, scripted client, no TTY)
 
     expect(events[0]).toMatchObject({
       type: "run_start",
-      protocol: "1.5.0",
+      protocol: "1.6.0",
       command: "run-plan",
       backend: "claude",
       plan: "driver-fixture.plan.md",
@@ -868,10 +870,16 @@ describe("run-plan driver mode end to end (fake claude, scripted client, no TTY)
         cursorAgentBackend.run({ ...o, spawnFn, env: { FAKE_CURSOR_AGENT_MODE: "nogate" } }),
     };
     // The fake ends every tick with `LOOP_TICK_RESULT: continue` and touches no
-    // to-do, so without the request the loop would run to its tick budget.
+    // to-do; HANDOFF moves on each tick start (a tick that keeps its to-do
+    // in_progress), so without the request the loop would run to its tick budget.
+    const handoffPath = path.join(root, ".cursor", "HANDOFF.md");
     const client = scriptedClient(
       () => null,
-      (ev) => (ev.type === "tick_start" && ev.tick === 2 ? STOP_AFTER_TICK : null),
+      (ev) => {
+        if (ev.type !== "tick_start") return null;
+        writeFileSync(handoffPath, `# Handoff\n\n- tick ${String(ev.tick)} in progress\n`);
+        return ev.tick === 2 ? STOP_AFTER_TICK : null;
+      },
     );
     const code = await runPlanLoop({
       root,
@@ -1075,6 +1083,165 @@ describe.skipIf(process.platform === "win32")(
   },
 );
 
+describe("no-progress tick (agent-kit-dev#1654, driver mode, fake claude)", () => {
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    resetClaudeVersionCache();
+    logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    logSpy.mockRestore();
+  });
+
+  function fakeBackend(
+    id: "claude" | "local",
+    mode: string,
+    extraEnv: Record<string, string> = {},
+  ): AgentBackend {
+    const spawnFn = ((_cmd: string, args: string[], opts: Parameters<SpawnFn>[2]) =>
+      spawn(process.execPath, [FAKE_CLAUDE, ...args], opts)) as unknown as SpawnFn;
+    return {
+      id,
+      resolve: async () => (id === "local" ? "/usr/bin/pi" : "fake-claude"),
+      run: (o) =>
+        claudeBackend.run({
+          ...o,
+          spawnFn,
+          versionFn: () => "2.1.278 (Claude Code)",
+          env: { FAKE_CLAUDE_MODE: mode, ...extraEnv },
+        }),
+    };
+  }
+
+  it("a tick that prints continue but changes nothing stops with exit 1 and lands as a failure", async () => {
+    const { root, plan } = await fixtureWorkspace();
+    const handoffPath = path.join(root, ".cursor", "HANDOFF.md");
+    await writeFile(handoffPath, "# Handoff\n");
+    const planBefore = await readFile(plan, "utf8");
+    const client = scriptedClient(() => null);
+    const code = await runPlanLoop({
+      root,
+      maxTicks: 5,
+      sleepSeconds: 0,
+      dryRun: false,
+      noHitl: true,
+      backend: fakeBackend("claude", "empty-tick"),
+      events: { input: client.input, write: client.write, writeErr: () => {} },
+      landOnGate: true,
+      gateExit: { exec: async () => ({ code: 128, stdout: "", stderr: "not a git repository" }) },
+    });
+    expect(code).toBe(1);
+    const events = client.events();
+    expect(events.filter((e) => e.type === "tick_start")).toHaveLength(1);
+    expect(events.find((e) => e.type === "tick_end")).toMatchObject({
+      tick: 1,
+      pendingBefore: 3,
+      pendingAfter: 3,
+      result: { kind: "continue" },
+    });
+    expect(
+      events.some(
+        (e) =>
+          e.type === "log" &&
+          isNoProgressLine(String(e.message)) &&
+          String(e.message).includes("pending 3 -> 3"),
+      ),
+    ).toBe(true);
+    expect(events.at(-1)).toMatchObject({
+      type: "run_end",
+      exitCode: 1,
+      ticks: 1,
+      pending: 3,
+      reason: NO_PROGRESS_REASON,
+      planExhausted: false,
+    });
+    const marker = JSON.parse(
+      await readFile(path.join(root, ".cursor", "context", "gate-exit.json"), "utf8"),
+    );
+    expect(marker.pending).toEqual([expect.objectContaining({ trigger: "failure" })]);
+    expect(await readFile(plan, "utf8")).toBe(planBefore);
+  }, 20_000);
+
+  it("a to-do that stays in_progress across ticks but updates HANDOFF keeps running", async () => {
+    const { root, plan } = await fixtureWorkspace();
+    await writeFile(plan, FIXTURE_PLAN.replace("status: pending", "status: in_progress"));
+    const handoffPath = path.join(root, ".cursor", "HANDOFF.md");
+    await writeFile(handoffPath, "# Handoff\n");
+    const client = scriptedClient(() => null);
+    const code = await runPlanLoop({
+      root,
+      maxTicks: 3,
+      sleepSeconds: 0,
+      dryRun: false,
+      noHitl: true,
+      backend: fakeBackend("claude", "handoff-only", { FAKE_CLAUDE_HANDOFF: handoffPath }),
+      events: { input: client.input, write: client.write, writeErr: () => {} },
+    });
+    expect(code).toBe(0);
+    const events = client.events();
+    expect(events.filter((e) => e.type === "tick_end").map((e) => e.pendingAfter)).toEqual([
+      3, 3, 3,
+    ]);
+    expect(events.at(-1)).toMatchObject({
+      type: "run_end",
+      exitCode: 0,
+      ticks: 3,
+      reason: "budget of 3 ticks reached",
+    });
+    expect(
+      (await readFile(handoffPath, "utf8")).match(/still on the in_progress to-do/g),
+    ).toHaveLength(3);
+  }, 20_000);
+
+  it("the local backend goes through the same check: an empty tick stops, a progressing one completes", async () => {
+    const empty = await fixtureWorkspace();
+    const emptyClient = scriptedClient(() => null);
+    const emptyCode = await runPlanLoop({
+      root: empty.root,
+      maxTicks: 5,
+      sleepSeconds: 0,
+      dryRun: false,
+      noHitl: true,
+      backend: fakeBackend("local", "empty-tick"),
+      events: { input: emptyClient.input, write: emptyClient.write, writeErr: () => {} },
+    });
+    expect(emptyCode).toBe(1);
+    expect(emptyClient.events().at(-1)).toMatchObject({
+      type: "run_end",
+      exitCode: 1,
+      ticks: 1,
+      reason: NO_PROGRESS_REASON,
+    });
+
+    const working = await fixtureWorkspace();
+    await writeFile(
+      working.plan,
+      FIXTURE_PLAN.replace(/status: pending/g, "status: completed").replace(
+        /(id: one\n\s+content: "first"\n\s+)status: completed/,
+        "$1status: pending",
+      ),
+    );
+    const workingClient = scriptedClient(() => null);
+    const workingCode = await runPlanLoop({
+      root: working.root,
+      maxTicks: 5,
+      sleepSeconds: 0,
+      dryRun: false,
+      noHitl: true,
+      backend: fakeBackend("local", "driver-plan", { FAKE_CLAUDE_PLAN: working.plan }),
+      events: { input: workingClient.input, write: workingClient.write, writeErr: () => {} },
+    });
+    expect(workingCode).toBe(0);
+    expect(workingClient.events().at(-1)).toMatchObject({
+      type: "run_end",
+      exitCode: 0,
+      ticks: 1,
+      pending: 0,
+      planExhausted: true,
+    });
+  }, 20_000);
+});
+
 describe("usage-limit stop and --on-limit (driver mode, fake claude)", () => {
   let logSpy: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
@@ -1187,6 +1354,110 @@ describe("usage-limit stop and --on-limit (driver mode, fake claude)", () => {
     const events = client.events();
     expect(events.at(-1)).toMatchObject({ reason: "usage-limit: claude", ticks: 1 });
     expect(JSON.stringify(events)).toContain("--on-limit cursor-agent not found on PATH");
+  });
+});
+
+describe("local backend in driver mode (ADR 2026-11-28 local backend)", () => {
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    resetClaudeVersionCache();
+    logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    logSpy.mockRestore();
+  });
+
+  /** A `local` backend whose child prints a vendor limit event (the fake claude in limit mode). */
+  function localPrintingLimit(): AgentBackend {
+    const spawnFn = ((_cmd: string, args: string[], opts: Parameters<SpawnFn>[2]) =>
+      spawn(process.execPath, [FAKE_CLAUDE, ...args], opts)) as unknown as SpawnFn;
+    return {
+      id: "local",
+      resolve: async () => "/usr/bin/pi",
+      run: (o) =>
+        claudeBackend.run({
+          ...o,
+          spawnFn,
+          versionFn: () => "2.1.278 (Claude Code)",
+          env: { FAKE_CLAUDE_MODE: "limit" },
+        }),
+    };
+  }
+
+  it("--on-limit never moves a local run to another engine, even when the log reads like a limit", async () => {
+    const { root } = await fixtureWorkspace();
+    const client = scriptedClient(() => null);
+    let fallbackRan = false;
+    const fallback: AgentBackend = {
+      id: "claude",
+      resolve: async () => "claude",
+      run: async () => {
+        fallbackRan = true;
+        throw new Error("must not run");
+      },
+    };
+    await runPlanLoop({
+      root,
+      maxTicks: 3,
+      sleepSeconds: 0,
+      dryRun: false,
+      backend: localPrintingLimit(),
+      onLimit: fallback,
+      events: { input: client.input, write: client.write, writeErr: () => {} },
+    });
+    const events = client.events();
+    expect(fallbackRan).toBe(false);
+    expect(events.filter((e) => e.type === "tick_start").map((e) => e.backend)).toEqual(["local"]);
+    expect(events.find((e) => e.type === "tick_end")).toMatchObject({
+      backend: "local",
+      limit: null,
+    });
+    expect(String(events.at(-1)?.reason)).not.toContain("usage-limit");
+  });
+
+  it("1.6.0: a model being started is reported as model_loading events inside the tick", async () => {
+    const { root, plan } = await fixtureWorkspace();
+    const client = scriptedClient((gate) =>
+      JSON.stringify({ type: "hitl_reply", askId: gate.askId, reply: "Proceed" }),
+    );
+    const inner = fakeClaudeBackend(plan);
+    const loading: AgentBackend = {
+      id: "local",
+      resolve: async () => "/usr/bin/pi",
+      run: (o) => {
+        o.onProgress?.({
+          kind: "model_loading",
+          model: "omarchy:q",
+          phase: "starting",
+          elapsedMs: 0,
+        });
+        o.onProgress?.({
+          kind: "model_loading",
+          model: "omarchy:q",
+          phase: "ready",
+          elapsedMs: 900,
+        });
+        return inner.run(o);
+      },
+    };
+    await runPlanLoop({
+      root,
+      maxTicks: 1,
+      sleepSeconds: 0,
+      dryRun: false,
+      backend: loading,
+      events: { input: client.input, write: client.write, writeErr: () => {} },
+    });
+    const events = client.events();
+    for (const ev of events) expect(DRIVER_EVENT_TYPES).toContain(ev.type);
+    const types = events.map((e) => e.type);
+    const firstLoading = types.indexOf("model_loading");
+    expect(firstLoading).toBeGreaterThan(types.indexOf("tick_start"));
+    expect(firstLoading).toBeLessThan(types.indexOf("agent_event"));
+    expect(events.filter((e) => e.type === "model_loading")).toMatchObject([
+      { tick: 1, backend: "local", model: "omarchy:q", phase: "starting", elapsedMs: 0 },
+      { tick: 1, backend: "local", model: "omarchy:q", phase: "ready", elapsedMs: 900 },
+    ]);
   });
 });
 

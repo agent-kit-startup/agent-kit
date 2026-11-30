@@ -247,6 +247,33 @@ describe("run-plan loop: reviewer role", () => {
     expect(logs).toContain("roles: reviewer claude, model fable (scope tick) after tick 1");
   });
 
+  it("a local tick is reviewed only on a reviewer backend the operator named (never auto-detected)", async () => {
+    const { root, plan } = await twoTodoWorkspace();
+    const { backend } = steppingBackend("local", plan);
+    const { seams, calls, detected } = reviewSeams([]);
+    const { logs } = await runLoop(
+      backend,
+      root,
+      { roles: {}, backendSource: "flag", reviewer: tick("fable") },
+      seams,
+      "omarchy:qwen3.8-27b-gufo",
+    );
+    expect(detected).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(logs.filter((l) => l.includes("the tick ran on the local backend"))).toHaveLength(1);
+
+    const named = await twoTodoWorkspace();
+    const second = reviewSeams([]);
+    await runLoop(
+      steppingBackend("local", named.plan).backend,
+      named.root,
+      { roles: {}, backendSource: "flag", reviewer: tick("fable", "claude") },
+      second.seams,
+      "omarchy:qwen3.8-27b-gufo",
+    );
+    expect(second.detected).toEqual(["claude", "claude"]);
+  });
+
   it("findings landed by the review stop the loop before the next tick", async () => {
     const { root, plan } = await twoTodoWorkspace();
     const { backend, seen } = steppingBackend("claude", plan);

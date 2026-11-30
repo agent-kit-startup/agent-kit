@@ -42,7 +42,7 @@ export type { DriverUsage } from "./token-usage.js";
 /** Protocol major carried by every event as `v`. Bumped only on a breaking change. */
 export const DRIVER_PROTOCOL_MAJOR = 1;
 /** Full protocol version announced in `run_start` (SemVer; minor = additive fields/events). */
-export const DRIVER_PROTOCOL_VERSION = "1.5.0";
+export const DRIVER_PROTOCOL_VERSION = "1.6.0";
 /** The only `--events` value accepted today. */
 export const DRIVER_EVENTS_FORMATS = ["ndjson"] as const;
 export type DriverEventsFormat = (typeof DRIVER_EVENTS_FORMATS)[number];
@@ -143,6 +143,22 @@ export type DriverEvent =
       /** 1.3.0: tokens the backend reported for this tick (token-usage.ts), or null when it reported none. */
       usage: DriverUsage | null;
     }
+  | {
+      /**
+       * 1.6.0: the `local` backend is starting a stopped model before the
+       * tick's agent runs (`starting`, `loading` every few seconds, then
+       * `ready` or `failed`). Between `tick_start` and the first `agent_event`.
+       */
+      type: "model_loading";
+      tick: number;
+      backend: string;
+      /** Kit model id (`omarchy:<recipe>`). */
+      model: string;
+      phase: "starting" | "loading" | "ready" | "failed";
+      elapsedMs: number;
+      /** Failure reason on `failed`. */
+      detail?: string;
+    }
   | { type: "log"; level: "info" | "warn" | "error"; message: string }
   | {
       type: "run_end";
@@ -170,6 +186,7 @@ export const DRIVER_EVENT_TYPES: readonly DriverEventType[] = [
   "agent_text",
   "hitl_gate",
   "tick_end",
+  "model_loading",
   "log",
   "run_end",
 ];

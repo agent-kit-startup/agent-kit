@@ -6,7 +6,12 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { formatSessionStartOutput } from "./format-session-start.js";
 import { HANDOFF_EXCERPT_MAX_BYTES } from "./handoff-excerpt.js";
-import { COLONY_HOST_HINT, CURSOR_AWARENESS_NUDGE, HARD_RULES } from "./hard-rules.js";
+import {
+  COLONY_HOST_HINT,
+  CURSOR_AWARENESS_NUDGE,
+  HARD_RULES,
+  PI_HOST_HITL,
+} from "./hard-rules.js";
 import { buildPreCompactUserMessage } from "./pre-compact.js";
 import {
   type AuditSessionCommandRunner,
@@ -122,6 +127,41 @@ describe("buildSessionStartAdditionalContext", () => {
     await writeFile(path.join(root, ".cursor", "agent-kit.json"), '{"schemaVersion":1}\n', "utf8");
     return root;
   }
+
+  it("pi host adds only the numbered-list HITL section after the hard rules; cursor and claude are unchanged", async () => {
+    const root = await fixtureRoot();
+    await writeFile(
+      path.join(root, ".cursor", "HANDOFF.md"),
+      "# Handoff\n\n- **Plan:** `p.plan.md`\n",
+      "utf8",
+    );
+    const seams = {
+      liveRoster: async () => {
+        throw new Error("no roster in this test");
+      },
+      updateNotice: { env: { AGENT_KIT_NO_UPDATE_CHECK: "1" } },
+    };
+    const build = async (host?: "cursor" | "claude" | "pi") =>
+      (await buildSessionStartAdditionalContext(root, {}, { ...seams, host })).additional_context;
+    const base = await build();
+    expect(base.startsWith(HARD_RULES)).toBe(true);
+    expect(await build("cursor")).toBe(base);
+    expect(await build("claude")).toBe(base);
+    expect(base).not.toContain(PI_HOST_HITL);
+    const pi = await build("pi");
+    expect(pi).toBe(`${HARD_RULES}\n\n${PI_HOST_HITL}${base.slice(HARD_RULES.length)}`);
+  });
+
+  it("the pi HITL section names the numbered-list fallback, stop on skip, and the /git-prod rule", () => {
+    expect(PI_HOST_HITL).toContain(
+      "print one line `HITL_GATE: <ask-id> | <label 1> | <label 2> | ...` immediately followed by the same labels as one numbered list",
+    );
+    expect(PI_HOST_HITL).toContain("WAIT for the operator's answer");
+    expect(PI_HOST_HITL).toContain("Skip or cancel means stop.");
+    expect(PI_HOST_HITL).toContain("Never `/git-prod` without the operator's explicit yes.");
+    expect(PI_HOST_HITL).toContain("no structured question tool");
+    expect(PI_HOST_HITL).not.toContain("AskUserQuestion");
+  });
 
   it("assembles a HANDOFF excerpt when the file exists", async () => {
     const root = await fixtureRoot();

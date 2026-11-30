@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SESSION_START_DEGRADED_MESSAGE } from "../hooks/format-session-start.js";
 import { runSessionStartHook } from "./hook.js";
 
@@ -42,6 +42,36 @@ describe("runSessionStartHook (flag matrix: cursor default, claude opt-in, fail-
 
   it("fail-open: context builder failure degrades to the diagnostic instead of throwing (claude format)", async () => {
     const out = await runSessionStartHook(process.cwd(), "claude", {
+      readStdin,
+      buildContext: async () => {
+        throw new Error("build exploded");
+      },
+    });
+    expect(out).toBe(SESSION_START_DEGRADED_MESSAGE);
+  });
+
+  it("--format pi emits plain stdout text and asks the builder for the pi host", async () => {
+    const spy = vi.fn(buildContext);
+    const out = await runSessionStartHook(process.cwd(), "pi", { readStdin, buildContext: spy });
+    expect(out).toBe("## Hi\n\ncontext body");
+    expect(spy).toHaveBeenCalledWith(process.cwd(), {}, { host: "pi" });
+  });
+
+  it("cursor, claude and unknown formats ask the builder for their own host (unknown = cursor)", async () => {
+    for (const [arg, host] of [
+      [undefined, "cursor"],
+      ["cursor", "cursor"],
+      ["claude", "claude"],
+      ["bogus", "cursor"],
+    ] as const) {
+      const spy = vi.fn(buildContext);
+      await runSessionStartHook(process.cwd(), arg, { readStdin, buildContext: spy });
+      expect(spy).toHaveBeenCalledWith(process.cwd(), {}, { host });
+    }
+  });
+
+  it("fail-open: pi degrades to the one-line diagnostic, plain text, no HITL section", async () => {
+    const out = await runSessionStartHook(process.cwd(), "pi", {
       readStdin,
       buildContext: async () => {
         throw new Error("build exploded");

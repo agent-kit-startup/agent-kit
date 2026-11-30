@@ -1,6 +1,6 @@
 ---
 name: context-status
-description: Show the current context state: active task, handoff, archived tasks.
+description: "Show the current context state: active task, handoff, archived tasks."
 context: none
 audience: user
 ---

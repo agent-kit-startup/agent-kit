@@ -21,7 +21,18 @@ export const CLI_HELP_GROUPS: HelpGroup[] = [
   {
     id: "setup",
     title: "SETUP",
-    commands: ["init", "install", "doctor", "status", "update", "installs", "add", "scan"],
+    commands: [
+      "init",
+      "install",
+      "doctor",
+      "status",
+      "update",
+      "installs",
+      "add",
+      "scan",
+      "pi",
+      "models",
+    ],
   },
   {
     id: "mission",
@@ -66,6 +77,7 @@ export const CLI_HELP_GROUPS: HelpGroup[] = [
       "contribute",
       "engine-info",
       "commands",
+      "paths",
     ],
   },
 ];

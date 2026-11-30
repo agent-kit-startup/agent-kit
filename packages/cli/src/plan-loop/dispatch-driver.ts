@@ -399,6 +399,16 @@ export async function runDispatchDriver(opts: DispatchDriverOptions): Promise<nu
           checkIn: gateCheckIn(root, () => lease.session, opts.lease),
         },
         onSpawn: (info) => lease.setAgent(info.pid),
+        onProgress: (p) =>
+          emitter.emit({
+            type: "model_loading",
+            tick: DISPATCH_DRIVER_TICK,
+            backend: detected.id,
+            model: p.model,
+            phase: p.phase,
+            elapsedMs: p.elapsedMs,
+            ...(p.detail ? { detail: p.detail } : {}),
+          }),
       });
     } catch (err) {
       say(String(err), "error");

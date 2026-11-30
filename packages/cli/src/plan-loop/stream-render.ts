@@ -83,6 +83,12 @@ export const RESULT_LINE_HEAD = `${SPACE_MARKS.star} result `;
  * earlier cost instead of adding to it.
  */
 export const RESULT_COST_SESSION_TOTAL = "session total";
+/**
+ * Stands where the `$N` cost would be when claude could not price the
+ * session's model (`costBasis: "unknown"`); its reported figure follows in
+ * parentheses, so a reader never takes it for a priced cost.
+ */
+export const RESULT_COST_UNKNOWN = "cost unknown";
 
 /**
  * The uncolored text of a result line. `sessionTotal` is set by the renderer
@@ -94,9 +100,15 @@ export function formatResultLine(
   opts: { sessionTotal?: boolean } = {},
 ): string {
   const parts = [`${RESULT_LINE_HEAD}${event.status}`];
-  if (event.costUsd !== undefined) {
-    const cost = formatCost(event.costUsd);
-    parts.push(opts.sessionTotal ? `${cost} ${RESULT_COST_SESSION_TOTAL}` : cost);
+  const total = opts.sessionTotal ? ` ${RESULT_COST_SESSION_TOTAL}` : "";
+  if (event.costBasis === "unknown") {
+    parts.push(
+      event.reportedCostUsd === undefined
+        ? RESULT_COST_UNKNOWN
+        : `${RESULT_COST_UNKNOWN} (claude reported ${formatCost(event.reportedCostUsd)}${total})`,
+    );
+  } else if (event.costUsd !== undefined) {
+    parts.push(`${formatCost(event.costUsd)}${total}`);
   }
   if (event.durationMs !== undefined) parts.push(formatDuration(event.durationMs));
   else if (event.apiMs !== undefined) parts.push(`${formatDuration(event.apiMs)} api`);
@@ -109,15 +121,24 @@ export function formatResultLine(
 /** A result line read back: the printed cost (rounded as printed), or null when it had none. */
 export interface RenderedResult {
   status: string;
+  /** The priced cost; null when the line had none or its cost is unknown. */
   costUsd: number | null;
-  /** The cost is the session's running total (replaces the stream's previous cost). */
+  /**
+   * `unknown` when the line says `cost unknown` (claude could not price the
+   * model), else null. Its figure is then in `reportedUsd` only.
+   */
+  costBasis: "unknown" | null;
+  /** The figure the backend reported, priced or not (null when the line had none). */
+  reportedUsd: number | null;
+  /** The figure is the session's running total (replaces the stream's previous one). */
   sessionTotal: boolean;
 }
 
 const ESC = String.fromCharCode(27);
 const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*m`, "g");
+const USD_RE = "\\$(\\d+(?:\\.\\d+)?)";
 const RESULT_LINE_RE = new RegExp(
-  `^${RESULT_LINE_HEAD}(\\S+)(?: ${SPACE_MARKS.tick} \\$(\\d+(?:\\.\\d+)?)( ${RESULT_COST_SESSION_TOTAL})?)?(?: ${SPACE_MARKS.tick} .*)?$`,
+  `^${RESULT_LINE_HEAD}(\\S+)(?: ${SPACE_MARKS.tick} (?:${USD_RE}( ${RESULT_COST_SESSION_TOTAL})?|(${RESULT_COST_UNKNOWN})(?: \\(claude reported ${USD_RE}( ${RESULT_COST_SESSION_TOTAL})?\\))?))?(?: ${SPACE_MARKS.tick} .*)?$`,
 );
 
 /**
@@ -128,9 +149,28 @@ const RESULT_LINE_RE = new RegExp(
 export function parseResultLine(line: string): RenderedResult | null {
   const m = RESULT_LINE_RE.exec(line.replace(ANSI_RE, "").replace(/\r$/, ""));
   if (!m) return null;
-  const cost = m[2] === undefined ? null : Number(m[2]);
-  const costUsd = cost !== null && Number.isFinite(cost) ? cost : null;
-  return { status: m[1] ?? "", costUsd, sessionTotal: costUsd !== null && m[3] !== undefined };
+  const usd = (raw: string | undefined): number | null => {
+    const value = raw === undefined ? null : Number(raw);
+    return value !== null && Number.isFinite(value) ? value : null;
+  };
+  if (m[4] !== undefined) {
+    const reportedUsd = usd(m[5]);
+    return {
+      status: m[1] ?? "",
+      costUsd: null,
+      costBasis: "unknown",
+      reportedUsd,
+      sessionTotal: reportedUsd !== null && m[6] !== undefined,
+    };
+  }
+  const costUsd = usd(m[2]);
+  return {
+    status: m[1] ?? "",
+    costUsd,
+    costBasis: null,
+    reportedUsd: costUsd,
+    sessionTotal: costUsd !== null && m[3] !== undefined,
+  };
 }
 
 /**
@@ -254,7 +294,10 @@ export class StreamRenderer implements StreamSink {
 
   private renderLine(line: string): void {
     for (const event of parseStreamLine(line)) {
-      const costed = event.kind === "result" && event.costUsd !== undefined;
+      // An unpriced figure is a running total too: it marks later ones.
+      const costed =
+        event.kind === "result" &&
+        (event.costUsd !== undefined || event.reportedCostUsd !== undefined);
       const rendered = renderStreamEvent(event, {
         color: this.color,
         columns: this.columns,

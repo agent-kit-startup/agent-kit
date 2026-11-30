@@ -1,7 +1,9 @@
-import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GATE_EXIT_MARKER_RELPATH,
@@ -11,6 +13,7 @@ import {
   readGateExitMarker,
   writeGateExitMarker,
 } from "../plan-loop/gate-exit.js";
+import { formatNoProgressLine, NO_PROGRESS_REASON } from "../plan-loop/sentinel.js";
 import { StreamRenderer } from "../plan-loop/stream-render.js";
 import {
   COST_LEDGER_RELPATH,
@@ -640,6 +643,39 @@ describe("executeCountdown runs", () => {
     expect(landed[0]?.outcome.reason).toBe("Circuit's Dead: job exited with code 1");
   });
 
+  it("a run-plan that stopped on a no-progress tick is Circuit's Dead (exit 3) and names the cause", async () => {
+    const root = await repo();
+    const child = fakeChild();
+    const { spawnJob, calls } = spawnReturning(child);
+    const { land, calls: landed } = recordingLand();
+    const run = executeCountdown({ ...base, cwd: root, spawnJob, land });
+    await vi.waitFor(() => expect(calls.length).toBe(1));
+    child.emit(`${formatNoProgressLine({ before: 1, after: 1, log: "tick.log" })}\n`);
+    child.exit(1);
+    const r = await run;
+    expect(r.exitCode).toBe(COUNTDOWN_EXIT.circuitsDead);
+    expect(r.result.outcome).toBe("broken");
+    const reason = `Circuit's Dead: ${NO_PROGRESS_REASON} (job exited with code 1)`;
+    expect(r.result.reason).toBe(reason);
+    // The child left no entry here, so Countdown lands it with the same cause.
+    expect(landed[0]?.outcome.reason).toBe(reason);
+  });
+
+  it("the review job never reads the no-progress line: its reason stays the exit code", async () => {
+    const root = await repo();
+    const child = fakeChild();
+    const { spawnJob, calls } = spawnReturning(child);
+    const { land } = recordingLand();
+    const run = executeCountdown({ ...base, cwd: root, job: "review", spawnJob, land });
+    await vi.waitFor(() => expect(calls.length).toBe(1));
+    // Untrusted diff text in the review pack can print anything.
+    child.emit(`${formatNoProgressLine({ before: 1, after: 1, log: "tick.log" })}\n`);
+    child.exit(1);
+    const r = await run;
+    expect(r.exitCode).toBe(COUNTDOWN_EXIT.circuitsDead);
+    expect(r.result.reason).toBe("Circuit's Dead: job exited with code 1");
+  });
+
   it("a child failure that already landed is not landed twice", async () => {
     const root = await repo();
     const child = fakeChild();
@@ -867,6 +903,8 @@ describe("executeCountdown: agent stop and the AGENT_KIT_RESULT line", () => {
       todo: "k1",
       exit: 5,
       cost_usd: null,
+      cost_usd_reported: null,
+      cost_basis: null,
     });
     expect(r.result).toEqual(lines[0]);
     expect(lastLine(echoed).startsWith(`${COUNTDOWN_RESULT_PREFIX} {`)).toBe(true);
@@ -904,6 +942,8 @@ describe("executeCountdown: agent stop and the AGENT_KIT_RESULT line", () => {
         todo: null,
         exit: 0,
         cost_usd: null,
+        cost_usd_reported: null,
+        cost_basis: null,
       },
     ]);
     expect(await readFile(r.logPath ?? "", "utf8")).toContain("exit 0 (completed; plan exhausted)");
@@ -971,6 +1011,8 @@ describe("executeCountdown: agent stop and the AGENT_KIT_RESULT line", () => {
         todo: null,
         exit: 0,
         cost_usd: null,
+        cost_usd_reported: null,
+        cost_basis: null,
       },
     ]);
   });
@@ -1005,6 +1047,8 @@ describe("executeCountdown: agent stop and the AGENT_KIT_RESULT line", () => {
         todo: null,
         exit: 3,
         cost_usd: null,
+        cost_usd_reported: null,
+        cost_basis: null,
       },
     ]);
   });
@@ -1067,6 +1111,8 @@ describe("executeCountdown: agent stop and the AGENT_KIT_RESULT line", () => {
         todo: null,
         exit: 1,
         cost_usd: null,
+        cost_usd_reported: null,
+        cost_basis: null,
       },
     ]);
   });
@@ -1085,6 +1131,23 @@ function renderedSession(results: Array<Record<string, unknown>>): string {
   renderer.end();
   return out.join("");
 }
+
+/**
+ * The recorded result event of a real empty tick (agent-kit-dev#1654):
+ * modelUsage costBasis "unknown", total_cost_usd 0.06082.
+ */
+const UNPRICED_RESULT = JSON.parse(
+  readFileSync(
+    path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "plan-loop",
+      "fixtures",
+      "claude-result-cost-basis-unknown.json",
+    ),
+    "utf8",
+  ),
+) as Record<string, unknown>;
 
 async function ledgerLines(root: string): Promise<Array<Record<string, unknown>>> {
   const raw = await readFile(path.join(root, COST_LEDGER_RELPATH), "utf8");
@@ -1124,6 +1187,36 @@ describe("createCostWatcher", () => {
     inflated.push(renderedSession([{ subtype: "success", total_cost_usd: 5 }]));
     inflated.push("✦ result x · $1.00 session total\n");
     expect(inflated.costUsd()).toBe(6);
+  });
+
+  it("one unpriced session makes the whole job's cost null, never a partial sum; the reported figure is kept", () => {
+    const watch = createCostWatcher();
+    watch.push(renderedSession([{ subtype: "success", total_cost_usd: 0.5 }]));
+    watch.push(renderedSession([UNPRICED_RESULT]));
+    expect(watch.cost()).toEqual({ costUsd: null, reportedUsd: 0.5608, costBasis: "unknown" });
+    expect(watch.costUsd()).toBeNull();
+
+    const priced = createCostWatcher();
+    priced.push(renderedSession([{ subtype: "success", total_cost_usd: 0.5 }]));
+    expect(priced.cost()).toEqual({ costUsd: 0.5, reportedUsd: 0.5, costBasis: null });
+
+    const bare = createCostWatcher();
+    bare.push("✦ result success · cost unknown · 3s\n");
+    expect(bare.cost()).toEqual({ costUsd: null, reportedUsd: null, costBasis: "unknown" });
+  });
+
+  it("printed text never lowers a figure: a fake unpriced line only nulls cost_usd, a fake priced line never re-prices", () => {
+    // A fake `cost unknown` line in a priced session: cost_usd turns null,
+    // the reported ceiling keeps the real spend.
+    const fakeUnknown = createCostWatcher();
+    fakeUnknown.push(renderedSession([{ subtype: "success", total_cost_usd: 5 }]));
+    fakeUnknown.push("✦ result x · cost unknown (claude reported $0.00 session total)\n");
+    expect(fakeUnknown.cost()).toEqual({ costUsd: null, reportedUsd: 5, costBasis: "unknown" });
+    // A fake priced `$0.00` line in an unpriced session: still unpriced, figure kept.
+    const fakePriced = createCostWatcher();
+    fakePriced.push(renderedSession([UNPRICED_RESULT]));
+    fakePriced.push("✦ result x · $0.00 session total\n");
+    expect(fakePriced.cost()).toEqual({ costUsd: null, reportedUsd: 0.0608, costBasis: "unknown" });
   });
 });
 
@@ -1172,8 +1265,14 @@ describe("executeCountdown: cost ledger and --budget-remaining", () => {
     );
     expect(r.exitCode).toBe(0);
     expect(r.result.cost_usd).toBe(1.85);
-    expect(Object.keys(r.result).at(-1)).toBe("cost_usd");
-    expect(lastLine(echoed)).toMatch(/^AGENT_KIT_RESULT \{.*,"cost_usd":1\.85\}$/);
+    expect(Object.keys(r.result).slice(-3)).toEqual([
+      "cost_usd",
+      "cost_usd_reported",
+      "cost_basis",
+    ]);
+    expect(lastLine(echoed)).toMatch(
+      /^AGENT_KIT_RESULT \{.*,"cost_usd":1\.85,"cost_usd_reported":1\.85,"cost_basis":null\}$/,
+    );
     const [entry] = await ledgerLines(root);
     expect(Object.keys(entry ?? {})).toEqual([
       "at",
@@ -1188,6 +1287,8 @@ describe("executeCountdown: cost ledger and --budget-remaining", () => {
       "output_tokens",
       "exit",
       "outcome",
+      "cost_usd_reported",
+      "cost_basis",
     ]);
     expect(entry).toEqual({
       at: "2026-10-15T03:00:00.000Z",
@@ -1202,6 +1303,34 @@ describe("executeCountdown: cost ledger and --budget-remaining", () => {
       output_tokens: null,
       exit: 0,
       outcome: "ok",
+      cost_usd_reported: 1.85,
+      cost_basis: null,
+    });
+  });
+
+  it("an unpriced session: cost_usd null, the reported figure and the basis beside it (record and ledger)", async () => {
+    const root = await repo();
+    await withPlan(root, [["k1", "in_progress"]]);
+    const { r, echoed } = await fire(root, (child) => {
+      child.emit(renderedSession([UNPRICED_RESULT]));
+      child.exit(0);
+    });
+    expect(echoed.join("")).toContain(
+      "✦ result success · cost unknown (claude reported $0.0608) · 1m 32s · 1 turn\n",
+    );
+    expect(r.result).toMatchObject({
+      cost_usd: null,
+      cost_usd_reported: 0.0608,
+      cost_basis: "unknown",
+    });
+    expect(lastLine(echoed)).toMatch(
+      /,"cost_usd":null,"cost_usd_reported":0\.0608,"cost_basis":"unknown"\}$/,
+    );
+    const [entry] = await ledgerLines(root);
+    expect(entry).toMatchObject({
+      cost_usd: null,
+      cost_usd_reported: 0.0608,
+      cost_basis: "unknown",
     });
   });
 
@@ -1213,7 +1342,9 @@ describe("executeCountdown: cost ledger and --budget-remaining", () => {
         child.exit(0);
       });
       expect(r.result.cost_usd).toBeNull();
-      expect(lastLine(echoed)).toMatch(/,"cost_usd":null\}$/);
+      expect(lastLine(echoed)).toMatch(
+        /,"cost_usd":null,"cost_usd_reported":null,"cost_basis":null\}$/,
+      );
     }
     const lines = await ledgerLines(root);
     expect(lines).toHaveLength(2);
@@ -1237,7 +1368,9 @@ describe("executeCountdown: cost ledger and --budget-remaining", () => {
     const warnings = out.filter((l) => l.startsWith("countdown: warning: cost ledger not written"));
     expect(warnings).toHaveLength(1);
     expect(out.at(-2)).toBe(warnings[0]);
-    expect(lastLine(echoed)).toMatch(/^AGENT_KIT_RESULT .*"exit":0,"cost_usd":0\.25\}$/);
+    expect(lastLine(echoed)).toMatch(
+      /^AGENT_KIT_RESULT .*"exit":0,"cost_usd":0\.25,"cost_usd_reported":0\.25,"cost_basis":null\}$/,
+    );
     expect(resultLines(echoed)).toHaveLength(1);
   });
 
@@ -1327,9 +1460,135 @@ describe("executeCountdown: cost ledger and --budget-remaining", () => {
           todo: null,
           exit: 1,
           cost_usd: null,
+          cost_usd_reported: null,
+          cost_basis: null,
         },
       ]);
     }
     await expect(readFile(path.join(root, COST_LEDGER_RELPATH), "utf8")).rejects.toThrow();
   });
 });
+
+describe.skipIf(process.platform === "win32")(
+  "executeCountdown end to end: real run-plan child, fake claude replaying an empty tick (agent-kit-dev#1654)",
+  () => {
+    const HERE = path.dirname(fileURLToPath(import.meta.url));
+    const CLI_PKG = path.resolve(HERE, "..", "..");
+    const CLI_ENTRY = path.join(CLI_PKG, "src", "index.ts");
+    const FAKE_CLAUDE = path.join(HERE, "..", "plan-loop", "fixtures", "fake-claude.mjs");
+
+    /** Spawn the real CLI (`node --import tsx src/index.ts <args> --cwd <root>`). */
+    const spawnCli: SpawnJob = (args, opts) => {
+      const child = spawn(
+        process.execPath,
+        ["--import", "tsx", CLI_ENTRY, ...args, "--cwd", opts.cwd],
+        {
+          cwd: CLI_PKG,
+          env: opts.env,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      const listeners: Array<(t: string) => void> = [];
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      const emit = (t: string) => {
+        for (const l of listeners) l(t);
+      };
+      child.stdout.on("data", emit);
+      child.stderr.on("data", emit);
+      return {
+        onData: (l) => listeners.push(l),
+        kill: (signal) => child.kill(signal),
+        exited: new Promise((resolve) =>
+          child.once("close", (code, signal) => resolve({ code, signal })),
+        ),
+      };
+    };
+
+    it("a tick that printed continue and changed nothing: exit 3, broken, cost unknown, ticket landed", async () => {
+      const root = await repo();
+      await mkdir(path.join(root, ".claude", "commands"), { recursive: true });
+      await writeFile(path.join(root, ".claude", "commands", "run-plan.md"), "Run the plan.\n");
+      await mkdir(path.join(root, ".cursor"), { recursive: true });
+      await writeFile(path.join(root, ".cursor", "HANDOFF.md"), "# Handoff\n");
+      await writeFile(
+        path.join(root, ".gitignore"),
+        ".cursor/context/\n.cursor/loop-logs/\n.cursor/HANDOFF.md\n",
+      );
+      git(root, "add", ".gitignore", ".claude/commands/run-plan.md");
+      git(root, "commit", "-q", "-m", "adapter");
+      await withPlan(root, [["hello", "pending"]]);
+      const planBefore = await readFile(path.join(root, ".cursor", "plans", "poc.plan.md"), "utf8");
+
+      const bin = await mkdtemp(path.join(os.tmpdir(), "agent-kit-countdown-bin-"));
+      const shim = path.join(bin, "claude");
+      await writeFile(
+        shim,
+        `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.278 (Claude Code)"; exit 0; fi\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`,
+      );
+      await chmod(shim, 0o755);
+      const env = {
+        ...GIT_ENV,
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+        FAKE_CLAUDE_MODE: "empty-tick",
+        NO_COLOR: "1",
+      };
+      const echoed: string[] = [];
+      const r = await executeCountdown({
+        ...base,
+        cwd: root,
+        env,
+        backend: "claude",
+        whichFn: async (b) => (b === "claude" ? shim : null),
+        spawnJob: spawnCli,
+        write: (t) => echoed.push(t),
+      });
+      const out = echoed.join("");
+
+      expect(r.exitCode).toBe(COUNTDOWN_EXIT.circuitsDead);
+      expect(r.result).toMatchObject({
+        outcome: "broken",
+        reason: `Circuit's Dead: ${NO_PROGRESS_REASON} (job exited with code 1)`,
+        plan: "poc.plan.md",
+        todo: null,
+        exit: 3,
+        cost_usd: null,
+        cost_usd_reported: 0.0608,
+        cost_basis: "unknown",
+      });
+      expect(out).toContain("LOOP_TICK_RESULT: continue");
+      expect(out).toContain("✦ result success · cost unknown (claude reported $0.0608)");
+      expect(out).toMatch(/^Tick reported continue without progress \(pending 1 -> 1;/m);
+      expect(out).toContain("countdown: exit 3 (Circuit's Dead)");
+      // The child landed the failure itself (--land-on-gate): the next fire
+      // refuses with exit 2 until the operator triages it.
+      const marker = await readGateExitMarker(root);
+      expect(marker.kind === "ok" ? marker.marker.pending.map((e) => e.trigger) : []).toEqual([
+        "failure",
+      ]);
+      expect(await readFile(path.join(root, ".cursor", "plans", "poc.plan.md"), "utf8")).toBe(
+        planBefore,
+      );
+      const [entry] = await ledgerLines(root);
+      expect(entry).toMatchObject({
+        exit: 3,
+        outcome: "broken",
+        cost_usd: null,
+        cost_usd_reported: 0.0608,
+        cost_basis: "unknown",
+      });
+
+      const next = await executeCountdown({
+        ...base,
+        cwd: root,
+        env,
+        backend: "claude",
+        whichFn: async (b) => (b === "claude" ? shim : null),
+        spawnJob: spawnCli,
+        now: new Date("2026-10-15T04:00:00Z"),
+      });
+      expect(next.exitCode).toBe(COUNTDOWN_EXIT.pending);
+      expect(next.result.reason).toMatch(/^refused: gate exit pending/);
+    }, 60_000);
+  },
+);

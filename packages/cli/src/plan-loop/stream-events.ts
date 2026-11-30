@@ -14,7 +14,17 @@ export type StreamEvent =
       kind: "result";
       ok: boolean;
       status: string;
+      /** The session's cost when the backend could price it; absent when it could not. */
       costUsd?: number;
+      /**
+       * `unknown` when claude could not price a model of the session
+       * (`modelUsage.<model>.costBasis: "unknown"`, e.g. a local model behind
+       * `ANTHROPIC_BASE_URL`): its `total_cost_usd` is then a guess, kept in
+       * `reportedCostUsd` and never in `costUsd`.
+       */
+      costBasis?: "unknown";
+      /** The backend's `total_cost_usd` when `costBasis` is `unknown`. */
+      reportedCostUsd?: number;
       durationMs?: number;
       apiMs?: number;
       turns?: number;
@@ -156,14 +166,23 @@ function parseUser(event: Json): StreamEvent[] {
   return out.length > 0 ? out : [{ kind: "silent" }];
 }
 
+/** Whether any `modelUsage` entry says claude could not price its model. */
+function hasUnknownCostBasis(event: Json): boolean {
+  const usage = event.modelUsage;
+  if (!isRecord(usage)) return false;
+  return Object.values(usage).some((entry) => isRecord(entry) && entry.costBasis === "unknown");
+}
+
 function parseResult(event: Json): StreamEvent {
   const isError = event.is_error === true;
   const subtype = asString(event.subtype);
+  const cost = asNumber(event.total_cost_usd);
+  const unpriced = hasUnknownCostBasis(event);
   return {
     kind: "result",
     ok: !isError,
     status: subtype ?? (isError ? "error" : "success"),
-    costUsd: asNumber(event.total_cost_usd),
+    ...(unpriced ? { costBasis: "unknown" as const, reportedCostUsd: cost } : { costUsd: cost }),
     durationMs: asNumber(event.duration_ms),
     apiMs: asNumber(event.duration_api_ms),
     turns: asNumber(event.num_turns),

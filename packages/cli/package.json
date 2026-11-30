@@ -1,7 +1,10 @@
 {
   "name": "@dadado/agent-kit-cli",
-  "version": "6.25.0",
+  "version": "6.26.0",
   "description": "Agent Kit CLI: HITL framework install and tooling for AI-assisted IDEs (rules, skills, plan/handoff, context).",
+  "keywords": [
+    "pi-package"
+  ],
   "license": "Apache-2.0",
   "homepage": "https://agent.missionkit.io/",
   "repository": {
@@ -21,9 +24,15 @@
   "files": [
     "dist",
     "dashboard",
+    "pi/agent-kit.ts",
     "LICENSE",
     "NOTICE"
   ],
+  "pi": {
+    "extensions": [
+      "./pi/agent-kit.ts"
+    ]
+  },
   "scripts": {
     "sync-dashboard": "node ../../scripts/sync-cli-dashboard.mjs",
     "prepack": "node ../../scripts/sync-cli-dashboard.mjs",
@@ -31,11 +40,11 @@
     "build": "node ../../scripts/sync-cli-dashboard.mjs && tsup src/index.ts --format esm --dts --clean",
     "dev": "tsx src/index.ts",
     "start": "tsx src/index.ts",
-    "lint": "biome check src",
+    "lint": "biome check src pi",
     "overlay:hashes": "tsx src/lifecycle/refresh-known-hashes.ts",
     "overlay:hashes:check": "tsx src/lifecycle/refresh-known-hashes.ts --check",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.pi.json"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.1",
@@ -47,6 +56,7 @@
     "tsup": "^9.0.0",
     "tsx": "^4.23.15",
     "vite": "^8.3.5",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "yaml": "^2.9.0"
   }
 }

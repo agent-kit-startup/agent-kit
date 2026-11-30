@@ -29,12 +29,14 @@ import {
 import { READINESS_SNAPSHOT_RELATIVE_PATH } from "../scanner/snapshot.js";
 import { fileExists } from "../utils/fs.js";
 import { HANDOFF_REL } from "../utils/kit-paths.js";
+import type { SessionStartHookFormat } from "./format-session-start.js";
 import { capHandoffExcerpt, HANDOFF_EXCERPT_MAX_BYTES } from "./handoff-excerpt.js";
 import {
   COLONY_HOST_HINT,
   CURSOR_AWARENESS_NUDGE,
   DOGFOOD_INBOX_HINT,
   HARD_RULES,
+  PI_HOST_HITL,
   PUBLIC_INBOUND_NUDGE,
   UPDATE_CHECK_NUDGE,
 } from "./hard-rules.js";
@@ -915,6 +917,8 @@ export async function buildSessionStartAdditionalContext(
     liveRoster?: (root: string) => Promise<LiveRoster>;
     /** Seams for the machine update notice (tests: env, fetch, files, now). */
     updateNotice?: UpdateNoticeOptions;
+    /** Consumer host; `pi` adds the numbered-list HITL section after the hard rules. */
+    host?: SessionStartHookFormat;
   } = {},
 ): Promise<{ additional_context: string }> {
   const root = path.resolve(rootDir);
@@ -924,6 +928,7 @@ export async function buildSessionStartAdditionalContext(
   const handoffFull = await readFull(handoffPath);
   const handoff = capHandoffExcerpt(handoffFull);
   const parts: string[] = [HARD_RULES];
+  if (deps.host === "pi") parts.push(PI_HOST_HITL);
 
   if (await l0Present(root)) {
     const readiness = await readinessSection(root);

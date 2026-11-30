@@ -1,6 +1,6 @@
 ---
 name: json-guardian
-description: JSON validation and normalization; schemas; robust parsing; clear error messages. Demoted (skill-first): prefer json-data-config skill; dogfood-only agent for rare Task isolation.
+description: "JSON validation and normalization; schemas; robust parsing; clear error messages. Demoted (skill-first): prefer json-data-config skill; dogfood-only agent for rare Task isolation."
 model: inherit
 readonly: false
 rules:

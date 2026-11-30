@@ -5,6 +5,7 @@ import { fileExists } from "../utils/fs.js";
 import { ensureLoopLogsDir, runnerStatePaths } from "../utils/kit-paths.js";
 import type {
   BackendId,
+  BackendProgress,
   BackendRunResult,
   ClaudeRunCaps,
   HitlRunOptions,
@@ -28,6 +29,7 @@ import {
 import { codexBackend } from "./codex.js";
 import { cursorAcpBackend } from "./cursor-acp.js";
 import { RESERVED_GATE_IDS } from "./hitl-relay.js";
+import { localBackend } from "./local.js";
 import type { StreamSink } from "./stream-render.js";
 
 /** Project-run L0 set. `run-plan` aliases the existing loop; the rest dispatch the file. */
@@ -231,6 +233,8 @@ export async function runHeadlessDispatch(opts: {
   render?: StreamSink;
   /** Fired once the child is running (pid, stop handle). */
   onSpawn?: (info: SpawnInfo) => void;
+  /** `local` only: a stopped model being started before pi runs. */
+  onProgress?: (progress: BackendProgress) => void;
   /**
    * Review-only session (the review job): no tools on claude, `--mode ask`
    * on cursor-agent, never the write-enabled headless argv. Other backends
@@ -256,6 +260,23 @@ export async function runHeadlessDispatch(opts: {
       hitl: opts.hitl,
       render: opts.render,
       onSpawn: opts.onSpawn,
+    });
+  }
+  if (opts.backendId === "local") {
+    // Same backend as the tick loop (local.ts): pi `--mode rpc` on the
+    // `--model <source>:<id>` from `agent-kit models`. Never falls through to
+    // the cursor-agent argv below, which would run pi on its default provider.
+    return localBackend.run({
+      workspace: opts.workspace,
+      prompt: opts.prompt,
+      model: opts.model,
+      logPath: opts.logPath,
+      spawnFn: opts.spawnFn,
+      log: opts.log,
+      hitl: opts.hitl,
+      render: opts.render,
+      onSpawn: opts.onSpawn,
+      ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
     });
   }
   if (opts.backendId === "openrouter") {

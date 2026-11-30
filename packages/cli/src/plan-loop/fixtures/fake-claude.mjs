@@ -25,6 +25,15 @@
 //                    to-do already completed first ends at
 //                    `HITL_GATE: driver-demo | Proceed | Hold` and completes
 //                    only after the reply (driver-mode end-to-end test)
+//   empty-tick       replays a real empty tick (agent-kit-dev#1654): a local model
+//                    behind ANTHROPIC_BASE_URL described the run-plan steps in prose,
+//                    called no tool, changed no file and ended with
+//                    `LOOP_TICK_RESULT: continue`; the result event is the recorded
+//                    one (claude-result-cost-basis-unknown.json: modelUsage costBasis
+//                    `unknown`, total_cost_usd 0.06082)
+//   handoff-only     every turn appends one line to the HANDOFF at FAKE_CLAUDE_HANDOFF
+//                    and ends with `LOOP_TICK_RESULT: continue` (a to-do that stays
+//                    in_progress across ticks)
 //   queue            plays a `run-plan-all` session on the HANDOFF at FAKE_CLAUDE_HANDOFF:
 //                    turn 1 moves `Queue cursor` from 0 to 1 and ends at
 //                    `HITL_GATE: queue-confirm | Run as proposed | Cancel`; turn 2 (the
@@ -199,6 +208,25 @@ function handleTurn(text) {
       session_id: session,
       num_turns: turn,
     });
+    return;
+  }
+  if (mode === "empty-tick") {
+    const recorded = JSON.parse(
+      readFileSync(new URL("./claude-result-cost-basis-unknown.json", import.meta.url), "utf8"),
+    );
+    assistant(recorded.result);
+    out({ ...recorded, session_id: session });
+    return;
+  }
+  if (mode === "handoff-only") {
+    const handoffPath = process.env.FAKE_CLAUDE_HANDOFF ?? "";
+    writeFileSync(
+      handoffPath,
+      `${readFileSync(handoffPath, "utf8")}- tick ${turn}: still on the in_progress to-do\n`,
+    );
+    const body = "Still working on it.\n\nLOOP_TICK_RESULT: continue";
+    assistant(body);
+    result(body);
     return;
   }
   if (mode === "background" && turn === 1) {

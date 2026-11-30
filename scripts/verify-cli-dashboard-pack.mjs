@@ -5,6 +5,7 @@
  * Verifies that an `npm pack` tarball for `@dadado/agent-kit-cli` includes:
  * - Path C Mission Control assets (`dashboard/start.mjs`, `start-broadcast.mjs`)
  * - A non-empty package README (npm storefront; always packed when present)
+ * - Every extension listed under the `pi` manifest key (the pi package, `agent-kit pi install`)
  *
  * Does not require a live npm tag.
  *
@@ -59,6 +60,21 @@ export function findPackReadme(extractDir) {
 }
 
 /**
+ * Extensions named by `pi.extensions` in the packed package.json that the pack does not contain.
+ * pi loads exactly that list, so a missing file is a broken pi package.
+ */
+export function missingPiExtensions(extractDir) {
+  const manifestPath = join(extractDir, "package", "package.json");
+  if (!existsSync(manifestPath)) return [];
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const extensions = manifest?.pi?.extensions;
+  if (!Array.isArray(extensions)) return [];
+  return extensions
+    .filter((rel) => !existsSync(join(extractDir, "package", rel)))
+    .map((rel) => `missing pi extension ${rel} (package.json pi.extensions)`);
+}
+
+/**
  * Assert Path C dashboard members + non-empty README in an extracted pack.
  * @returns {{ ok: true } | { ok: false, errors: string[] }}
  */
@@ -69,6 +85,7 @@ export function assertPackContents(extractDir) {
       errors.push(`missing ${rel}`);
     }
   }
+  errors.push(...missingPiExtensions(extractDir));
   const readmePath = findPackReadme(extractDir);
   if (!readmePath) {
     errors.push("missing package/README.md (npm storefront)");
@@ -159,7 +176,7 @@ export function main(argv = process.argv.slice(2)) {
       return 1;
     }
     console.log(
-      "verify-cli-dashboard-pack: PASS — Path C dashboard assets and non-empty README present in pack.",
+      "verify-cli-dashboard-pack: PASS — Path C dashboard assets, pi extensions and non-empty README present in pack.",
     );
     console.log(`  tarball: ${tarball}`);
     console.log(

@@ -23,11 +23,12 @@ import {
   userEventLine,
 } from "./hitl-relay.js";
 import { LineSplitter } from "./line-splitter.js";
+import { localBackend } from "./local.js";
 import { createStreamRenderer, type StreamSink } from "./stream-render.js";
 import { UsageTally } from "./token-usage.js";
 import { VENDOR_CLI_PINS, vendorVersionStatus } from "./vendor-cli-pins.js";
 
-export type BackendId = "cursor-agent" | "claude" | "codex" | "cursor-acp" | "openrouter";
+export type BackendId = "cursor-agent" | "claude" | "codex" | "cursor-acp" | "openrouter" | "local";
 
 /** Test seam: `claude --version` reader (default: execFileSync). Null = unknown. */
 export type VersionFn = (bin: string) => string | null;
@@ -63,6 +64,24 @@ export interface BackendRunOptions {
   render?: StreamSink;
   /** Fired once the child is running, with a handle that stops it honestly. */
   onSpawn?: (info: SpawnInfo) => void;
+  /**
+   * Progress before the agent starts (the `local` backend starting a stopped
+   * model). Driver mode turns it into a `model_loading` event (protocol 1.6.0).
+   */
+  onProgress?: (progress: BackendProgress) => void;
+}
+
+/** A local model being started before the tick's agent runs (`local` backend). */
+export interface BackendProgress {
+  kind: "model_loading";
+  /** The kit model id (`omarchy:<recipe>`). */
+  model: string;
+  /** `starting` once, `loading` every few seconds, then `ready` or `failed`. */
+  phase: "starting" | "loading" | "ready" | "failed";
+  /** Milliseconds since `starting`. */
+  elapsedMs: number;
+  /** Failure reason (`failed`) or the expected load time (`starting`), when known. */
+  detail?: string;
 }
 
 /** What a caller learns about the running child, and the one way to stop it. */
@@ -171,13 +190,19 @@ export interface SpawnLoggedOptions {
 }
 
 /**
- * - `stdin-stream-json` (claude): one long-lived child; replies are `user` events on stdin.
+ * - `stdin-stream-json` (claude, and pi `--mode rpc` with `encode`): one long-lived child;
+ *   replies are written to stdin (claude `user` events by default, `encode` otherwise).
  * - `resume` (codex): the child ends at every turn; a reply is returned as
  *   `resumeWith` and the backend resumes the session in a new child.
  * - `none` (cursor-agent `-p`): a gate is detected and recorded as an honest stop.
  */
 export type HitlTransport =
-  | { kind: "stdin-stream-json"; firstPrompt: string }
+  | {
+      kind: "stdin-stream-json";
+      firstPrompt: string;
+      /** Stdin line for one prompt (default: a claude stream-json `user` event). */
+      encode?: (text: string) => string;
+    }
   | { kind: "resume"; backend: string }
   | { kind: "none"; backend: string };
 
@@ -714,14 +739,18 @@ function createRelay(
   });
 
   const stdin = child.stdin;
+  const encode =
+    hitl.transport.kind === "stdin-stream-json"
+      ? (hitl.transport.encode ?? userEventLine)
+      : userEventLine;
   if (hitl.transport.kind === "stdin-stream-json") {
     if (!stdin) {
-      startError = new Error("claude child has no writable stdin (stream-json transport)");
+      startError = new Error("agent child has no writable stdin (stdin relay transport)");
     } else {
       // EPIPE after the child died is not a run failure; the exit code is.
       stdin.on("error", () => {});
       try {
-        stdin.write(userEventLine(hitl.transport.firstPrompt));
+        stdin.write(encode(hitl.transport.firstPrompt));
       } catch (err) {
         startError = redactedError(err);
       }
@@ -805,7 +834,7 @@ function createRelay(
         record.replies.push(outcome.stamp);
         hitl.write(`→ ${outcome.stamp.line}
 `);
-        stdin.write(userEventLine(outcome.stamp.line));
+        stdin.write(encode(outcome.stamp.line));
       },
       (err) => {
         record.stop = unansweredStop(gate.askId, "child exited");
@@ -1294,6 +1323,7 @@ function backends(): Record<BackendId, AgentBackend> {
     codex: codexBackend,
     "cursor-acp": cursorAcpBackend,
     openrouter: openrouterBackend,
+    local: localBackend,
   };
 }
 
