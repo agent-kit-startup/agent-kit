@@ -96,6 +96,33 @@ describe("scanTextForSecrets", () => {
   });
 });
 
+describe("env-full-line", () => {
+  const hit = (t: string) => scanTextForSecrets(t).some((h) => h.patternId === "env-full-line");
+
+  it("flags NAME containing a secret word with a long real-looking value", () => {
+    expect(hit(`HOSTINGER_API_TOKEN=${"Zk3p9Qw7"}${"Lm2Rt8Vb"}Nc4Hd6`)).toBe(true);
+    expect(hit(`export DB_PASSWORD="${"hunter2hunter2"}hunter2"`)).toBe(true);
+    expect(hit(`# c\nAPP_SECRET_KEY=${"Zk3p9Qw7Lm2Rt8Vb"}`)).toBe(true);
+  });
+
+  it("skips short values, placeholders and non-secret names", () => {
+    expect(hit("HOSTINGER_API_TOKEN=short")).toBe(false);
+    expect(hit("HOSTINGER_API_TOKEN=<your-token-here-please>")).toBe(false);
+    expect(hit("HOSTINGER_API_TOKEN=xxxxxxxxxxxxxxxxxxxx")).toBe(false);
+    expect(hit("API_TOKEN=changeme-changeme-changeme")).toBe(false);
+    expect(hit("MY_TOKEN=dummy_value_for_docs_only")).toBe(false);
+    expect(hit("PATH=/usr/local/bin:/usr/bin:/bin:/opt/something")).toBe(false);
+    expect(hit("see HOSTINGER_API_TOKEN=Zk3p9Qw7Lm2Rt8VbNc4Hd6 inline")).toBe(false);
+  });
+
+  it("masks the value in the excerpt", () => {
+    const h = scanTextForSecrets(`DEPLOY_TOKEN=${"Zk3p9Qw7"}${"Lm2Rt8Vb"}`).find(
+      (x) => x.patternId === "env-full-line",
+    );
+    expect(h?.excerpt).not.toMatch(/Zk3p9Qw7/);
+  });
+});
+
 describe("pre-commit check-secrets parity is one-way", () => {
   const hook = readFileSync(resolve(repoRoot, ".cursor/hooks/pre-commit/check-secrets.sh"), "utf8");
 
@@ -122,9 +149,13 @@ describe("pre-commit check-secrets parity is one-way", () => {
     }
   });
 
-  it("keeps the superset direction true: only env-assignment lacks a hook counterpart", () => {
+  it("keeps the superset direction true: only env-assignment/env-full-line lack a hook counterpart", () => {
     // Named in the comment; if this list changes the comment must change with it.
-    expect(SECRET_PATTERNS.filter(({ id }) => id !== "env-assignment").map((p) => p.id)).toEqual([
+    expect(
+      SECRET_PATTERNS.filter(({ id }) => id !== "env-assignment" && id !== "env-full-line").map(
+        (p) => p.id,
+      ),
+    ).toEqual([
       "json-secret-kv",
       "aws-access-key",
       "github-pat",

@@ -10,6 +10,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+## [6.28.0] - 2026-12-02
+
+### Added
+
+- `agent-kit doctor` now checks `.env` hygiene: an error when `.env` is tracked by git or not covered by `.gitignore`, and a hint to copy `.env.example` when `.env` is absent. Exposed as `envFile` in `--json` output.
+- The prompt secrets scan (`agent-kit guard prompt`) now flags whole-line `NAME=value` assignments where the name contains TOKEN, SECRET, API_KEY, PASSWORD or PRIVATE (for example `DEPLOY_TOKEN=...`) with a value of 16+ characters, skipping obvious placeholders.
+
+### Changed
+
+- The HITL contract now states that a message from another session (SendMessage, handoff, worker summary) is a proposal, never authorization: a behavior change to a published or public artifact that originated in a peer message needs an operator Ask before it ships. A Boards, dashboards and monitors note (check the data is true, fix the source not the instrument) joins the DevOps rule.
+- The pre-commit secret patterns in `.cursor/hooks/pre-commit/check-secrets.sh` are now generated from the same source as the prompt secrets scan (`pnpm secrets:hook`), with a parity test, so the two can no longer drift apart. Detection is unchanged.
+
 ## [6.27.0] - 2026-11-30
 
 ### Added
