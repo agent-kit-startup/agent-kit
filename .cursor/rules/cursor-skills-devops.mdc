@@ -17,6 +17,12 @@ alwaysApply: false
 - Terraform: remote state with locking, small modules, `fmt` and `validate` in CI, no real values committed in `*.tfvars`.
 - Kubernetes: resource requests and limits, readiness and liveness probes, config in ConfigMap or Secret, never the `latest` tag.
 
+## Boards, dashboards and monitors
+
+- A display that looks wrong is data, not glass: first read the job, pipeline or config behind it and check whether the data is true.
+- Fix the source, not the instrument. Never add a rule that hides a real state to clear one case (an age cutoff on holds hides the one signal the board exists for).
+- The legitimate fix is a display that shows less than it knows: drop the cited item it cannot back, name the state, keep the cause visible.
+
 ## Containers and CI
 
 - Docker: pinned base image, multi-stage build, non-root user, `.dockerignore`, no secrets in layers.

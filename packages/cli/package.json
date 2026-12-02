@@ -1,6 +1,6 @@
 {
   "name": "@dadado/agent-kit-cli",
-  "version": "6.27.0",
+  "version": "6.28.0",
   "description": "Agent Kit CLI: HITL framework install and tooling for AI-assisted IDEs (rules, skills, plan/handoff, context).",
   "keywords": [
     "pi-package"
@@ -43,20 +43,22 @@
     "lint": "biome check src pi",
     "overlay:hashes": "tsx src/lifecycle/refresh-known-hashes.ts",
     "overlay:hashes:check": "tsx src/lifecycle/refresh-known-hashes.ts --check",
+    "secrets:hook": "tsx src/invariants/secrets-hook-emit.ts",
+    "secrets:hook:check": "tsx src/invariants/secrets-hook-emit.ts --check",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.pi.json"
   },
   "dependencies": {
-    "@clack/prompts": "^1.8.1",
+    "@clack/prompts": "^1.9.0",
     "citty": "^0.2.2",
     "kolorist": "^1.8.0"
   },
   "devDependencies": {
-    "@types/node": "^22.20.5",
+    "@types/node": "^22.20.7",
     "tsup": "^9.0.0",
     "tsx": "^4.23.15",
-    "vite": "^8.3.5",
-    "vitest": "^5.0.5",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2",
     "yaml": "^2.9.0"
   }
 }

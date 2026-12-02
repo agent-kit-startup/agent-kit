@@ -94,6 +94,7 @@ pnpm --filter @dadado/agent-kit-cli test # if CLI touched
 ### Quality gate (PR checklist)
 
 - [ ] No HANDOFF / plans / memory / `.env` / credentials
+- [ ] Env vars used by `scripts/` are documented in `.env.example` (placeholders only; real `.env` stays gitignored)
 - [ ] No secrets or agent metalanguage (same as `agent-kit contribute` gate)
 - [ ] Dedupe: listed the closest existing skills and why this is not an overlap (or targeted the existing skill instead)
 - [ ] `version` + `category` present; semver bumped if behavior changed

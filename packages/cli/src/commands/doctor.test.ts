@@ -3,7 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listInstalls } from "../installs/index.js";
-import { doctorCommand, printDoctorSummary, printInstallHealth, runDoctor } from "./doctor.js";
+import {
+  doctorCommand,
+  printDoctorSummary,
+  printEnvFile,
+  printInstallHealth,
+  runDoctor,
+} from "./doctor.js";
 import { statusCommand } from "./status.js";
 
 describe("doctor runtime CLI warn", () => {
@@ -241,4 +247,33 @@ describe("doctorCommand install registry feed", () => {
       else process.env.CI = previousCi;
     }
   }, 30_000);
+});
+
+describe("doctor — .env guard", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("runDoctor reports envFile and prints the hint when .env is absent but .env.example exists", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "agent-kit-doctor-env-"));
+    await writeFile(path.join(root, ".env.example"), "TOKEN=<placeholder>\n");
+    const result = await runDoctor(root, {});
+    expect(result.envFile.status).toBe("missing-with-example");
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    printEnvFile(result.envFile);
+    const out = spy.mock.calls.map((c) => c.join(" ")).join("\n");
+    expect(out).toContain("env file: hint");
+    expect(out).toContain("cp .env.example .env");
+  });
+
+  it("printEnvFile prints ERROR for a tracked .env and nothing for status none", () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    printEnvFile({ status: "none", severity: "ok", detail: "no .env file" });
+    expect(spy).not.toHaveBeenCalled();
+    printEnvFile({
+      status: "tracked",
+      severity: "error",
+      detail: "tracked",
+      fix: "git rm --cached .env",
+    });
+    expect(spy.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("env file: ERROR");
+  });
 });

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { defineCommand } from "citty";
 import { feedInstallsRegistry } from "../installs/index.js";
+import { assessEnvFile, type EnvFileReport } from "../invariants/env-file-guard.js";
 import { assessHooksHealth, type HooksHealthReport } from "../invariants/hooks-health.js";
 import {
   CLI_NPM_PACKAGES,
@@ -45,6 +46,8 @@ export interface DoctorResult {
   safeChanges: SafeReadinessChange[];
   hooks: HooksHealthReport;
   env: EnvironmentReport;
+  /** `.env` hygiene: tracked / not gitignored → error; absent with `.env.example` → hint. */
+  envFile: EnvFileReport;
   /**
    * Machine install health: global CLI vs npm latest, per-version node
    * manager, stale home-level install, stale registry pin. Read-only; also
@@ -183,6 +186,7 @@ async function runInstallHealth(
 export async function runDoctor(cwd: string, options: DoctorOptions = {}): Promise<DoctorResult> {
   const rootDir = path.resolve(cwd);
   const hooks = await assessHooksHealth(rootDir);
+  const envFile = await assessEnvFile(rootDir);
   const workspaceParent = await detectWorkspaceParent(rootDir);
   if (workspaceParent) {
     // Not a project: report read-only. No snapshot, no --fix-safe / --refresh-profile
@@ -198,6 +202,7 @@ export async function runDoctor(cwd: string, options: DoctorOptions = {}): Promi
       safeChanges: [],
       hooks,
       env,
+      envFile,
       // Machine-level checks still run; nothing is written in a parent folder.
       install: await runInstallHealth(rootDir, env, options),
       deferredEssentials: [],
@@ -220,6 +225,7 @@ export async function runDoctor(cwd: string, options: DoctorOptions = {}): Promi
       safeChanges: execution.changes,
       hooks,
       env,
+      envFile,
       install,
       deferredEssentials: await readDeferredEssentials(rootDir, execution.after),
     };
@@ -241,6 +247,7 @@ export async function runDoctor(cwd: string, options: DoctorOptions = {}): Promi
       safeChanges: [],
       hooks,
       env,
+      envFile,
       install,
       profileRefreshed: refresh.changed,
       deferredEssentials: await readDeferredEssentials(rootDir, report),
@@ -258,6 +265,7 @@ export async function runDoctor(cwd: string, options: DoctorOptions = {}): Promi
     safeChanges: [],
     hooks,
     env,
+    envFile,
     install,
     deferredEssentials: await readDeferredEssentials(rootDir, report),
   };
@@ -273,6 +281,13 @@ export function printInstallHealth(install: InstallHealthReport): void {
       console.log(`    ${item.fixKind === "config-line" ? "add" : "fix"}: ${item.fix}`);
     }
   }
+}
+
+export function printEnvFile(envFile: EnvFileReport): void {
+  if (envFile.status === "none") return;
+  const label = { ok: "ok", error: "ERROR", info: "hint" }[envFile.severity];
+  console.log(`env file: ${label} (${envFile.detail})`);
+  if (envFile.fix && envFile.severity !== "ok") console.log(`  fix: ${envFile.fix}`);
 }
 
 export function printDoctorSummary(result: DoctorResult, rootDir: string): void {
@@ -311,6 +326,8 @@ export function printDoctorSummary(result: DoctorResult, rootDir: string): void 
       console.log(`  - ${tip}`);
     }
   }
+
+  printEnvFile(result.envFile);
 
   console.log("environment:");
   const pathLabel = result.env.binOnPath

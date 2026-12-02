@@ -3,23 +3,25 @@
 # Usage: called by pre-commit (no arguments; the working tree is never read).
 # Exit: 0 ok, 1 secret detected
 #
-# Token shapes mirror SECRET_PATTERNS (packages/cli/src/invariants/secrets-scan.ts):
-# aws-access-key, github-pat, pem-private-key, slack-token, sk-hyphenated-vendor,
-# openai-sk, plus the JSON key/value pattern (json-secret-kv). All staged paths are scanned;
+# The pattern block below is GENERATED from SECRET_PATTERNS
+# (packages/cli/src/invariants/secrets-scan.ts, `ere` fields): do not edit by hand, run
+# `pnpm secrets:hook`. Patterns: json-secret-kv, aws-access-key, github-pat, pem-private-key,
+# slack-token, sk-hyphenated-vendor, openai-sk. All staged paths are scanned;
 # paths are never expanded by the shell, so names with spaces are safe.
 
 set -eu
 # pipefail where the shell has it (bash, zsh, recent dash).
 if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi
 
-pattern='AKIA[0-9A-Z]{16}'
-pattern="$pattern"'|gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{22,}'
-pattern="$pattern"'|-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----'
-pattern="$pattern"'|xox[abposr]-[A-Za-z0-9-]{10,}'
-# sk- keys need a non-word char before them, so kebab-case like run-task-in-... passes.
-pattern="$pattern"'|(^|[^A-Za-z0-9_])sk-[A-Za-z0-9]{2,12}-[A-Za-z0-9_-]{16,}'
-pattern="$pattern"'|(^|[^A-Za-z0-9_])sk-[A-Za-z0-9]{20,}'
-pattern="$pattern"'|"(password|apiKey|api_key|secret|token|auth)"[[:space:]]*:[[:space:]]*"[^"]{12,}"'
+# BEGIN GENERATED (secrets-scan.ts)
+pattern='AKIA[0-9A-Z]{16}' # aws-access-key
+pattern="$pattern"'|gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{22,}' # github-pat
+pattern="$pattern"'|-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----' # pem-private-key
+pattern="$pattern"'|xox[abposr]-[A-Za-z0-9-]{10,}' # slack-token
+pattern="$pattern"'|(^|[^A-Za-z0-9_])sk-[A-Za-z0-9]{2,12}-[A-Za-z0-9_-]{16,}' # sk-hyphenated-vendor
+pattern="$pattern"'|(^|[^A-Za-z0-9_])sk-[A-Za-z0-9]{20,}' # openai-sk
+pattern="$pattern"'|"(password|apiKey|api_key|secret|token|auth)"[[:space:]]*:[[:space:]]*"[^"]{12,}"' # json-secret-kv
+# END GENERATED
 
 # --no-ext-diff/--no-textconv: a diff.external or textconv driver must not rewrite what
 # is scanned. Added lines are taken by hunk state (after @@), so an added line that
