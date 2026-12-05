@@ -481,6 +481,91 @@ describe("broadcast auth gate", () => {
   });
 });
 
+describe("editor-forward mode (ADR 2026-11-20 point 4)", () => {
+  it("resolveBroadcastAuth: loopback + forward requires a token, refuses without one", async () => {
+    const { resolveBroadcastAuth } = await import("../../../../dashboard/lib/guards.mjs");
+    const noToken = resolveBroadcastAuth({
+      HOST: "127.0.0.1",
+      MISSION_CONTROL_EDITOR_FORWARD: "1",
+    });
+    expect(noToken.ok).toBe(false);
+    if (!noToken.ok) {
+      expect(noToken.error).toContain("MISSION_CONTROL_EDITOR_FORWARD");
+      expect(noToken.error).toContain("MISSION_CONTROL_TOKEN");
+    }
+    const ok = resolveBroadcastAuth({
+      HOST: "127.0.0.1",
+      MISSION_CONTROL_EDITOR_FORWARD: "1",
+      MISSION_CONTROL_TOKEN: "a".repeat(32),
+    });
+    expect(ok).toEqual({
+      ok: true,
+      host: "127.0.0.1",
+      tokenRequired: true,
+      token: "a".repeat(32),
+      broadcast: false,
+      editorForward: true,
+    });
+    const short = resolveBroadcastAuth({
+      HOST: "127.0.0.1",
+      MISSION_CONTROL_EDITOR_FORWARD: "1",
+      MISSION_CONTROL_TOKEN: "short",
+    });
+    expect(short.ok).toBe(false);
+  });
+
+  it("resolveBroadcastAuth: non-loopback bind with forward is refused at start", async () => {
+    const { resolveBroadcastAuth } = await import("../../../../dashboard/lib/guards.mjs");
+    const bad = resolveBroadcastAuth({
+      HOST: "0.0.0.0",
+      MISSION_CONTROL_EDITOR_FORWARD: "1",
+      MISSION_CONTROL_TOKEN: "a".repeat(32),
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.error).toContain("requires a loopback bind");
+  });
+
+  it("resolveBroadcastAuth: without forward the loopback defaults are unchanged", async () => {
+    const { resolveBroadcastAuth } = await import("../../../../dashboard/lib/guards.mjs");
+    expect(resolveBroadcastAuth({ HOST: "127.0.0.1" })).toEqual({
+      ok: true,
+      host: "127.0.0.1",
+      tokenRequired: false,
+      token: null,
+      broadcast: false,
+      editorForward: false,
+    });
+    expect(resolveBroadcastAuth({})).toMatchObject({
+      ok: true,
+      tokenRequired: false,
+      editorForward: false,
+    });
+  });
+
+  it("isAllowedHostHeader: a different loopback port is accepted only in the mode", () => {
+    const port = 3333;
+    expect(isAllowedHostHeader("127.0.0.1:4123", port)).toBe(false);
+    expect(isAllowedHostHeader("127.0.0.1:4123", port, { editorForward: true })).toBe(true);
+    expect(isAllowedHostHeader("localhost:4123", port, { editorForward: true })).toBe(true);
+    expect(isAllowedHostHeader("[::1]:4123", port, { editorForward: true })).toBe(true);
+    expect(isAllowedHostHeader("127.0.0.1:3333", port, { editorForward: true })).toBe(true);
+    // The DNS-rebinding defence rests on the name: non-loopback names still 421.
+    expect(isAllowedHostHeader("evil.example:4123", port, { editorForward: true })).toBe(false);
+    expect(isAllowedHostHeader("localhost.evil.example:4123", port, { editorForward: true })).toBe(
+      false,
+    );
+    expect(isAllowedHostHeader("192.168.1.20:4123", port, { editorForward: true })).toBe(false);
+    // Broadcast LAN acceptance is not relaxed by the mode.
+    expect(
+      isAllowedHostHeader("192.168.1.20:4444", port, {
+        broadcast: true,
+        editorForward: true,
+        lanAddresses: ["192.168.1.20"],
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("broadcast share URL mask", () => {
   it("encodes and decodes fragment payloads with TTL", async () => {
     const {

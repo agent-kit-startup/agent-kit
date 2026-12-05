@@ -21,6 +21,7 @@ import { existsSync, openSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  BROADCAST_TOKEN_ENV,
   escapePerlDoubleQuoted,
   REPO_ROOT_ENV,
   repoRootLogId,
@@ -84,7 +85,13 @@ function listeningPids(port = PORT) {
 
 /** @returns {string | null} */
 function runningSnapshotRoot(port = PORT) {
-  return probeListenerRoot(`http://${DISPLAY_HOST}:${port}`);
+  // A listener in editor-forward mode (ADR 2026-11-20 point 4) requires the
+  // session token even from loopback; carry it so our own listener is not
+  // mistaken for a foreign one.
+  const token = process.env[BROADCAST_TOKEN_ENV];
+  const query =
+    typeof token === "string" && token.trim() ? `?token=${encodeURIComponent(token.trim())}` : "";
+  return probeListenerRoot(`http://${DISPLAY_HOST}:${port}`, query);
 }
 
 /**

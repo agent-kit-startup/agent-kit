@@ -295,12 +295,14 @@ export function segmentAllowsMainPush(segment: string): boolean {
 }
 
 /**
- * Matches the public mirror repo slug (agent-kit-startup/agent-kit) in a `-R`/
- * `--repo` value, a bare https/ssh URL, or a git remote URL — never the private
- * `agent-kit-startup/agent-kit-dev` (negative lookahead excludes `-dev` and any
- * other `[\w-]` continuation, so `.git` / `#123` suffixes still match).
+ * Matches the public mirror repo slug in a `-R`/`--repo` value, a bare https/ssh
+ * URL, or a git remote URL: `agent-kit-startup/agent-kit` (pre-transfer) or
+ * `mission-kit/cli` (post-transfer, plan missionkit-rename r1) — never the
+ * private `agent-kit-startup/agent-kit-dev` or `mission-kit/agent-kit-dev`
+ * (negative lookahead excludes `-dev` and any other `[\w-]` continuation, so
+ * `.git` / `#123` suffixes still match).
  */
-const PUBLIC_REPO_RE = /agent-kit-startup\/agent-kit(?![\w-])/i;
+const PUBLIC_REPO_RE = /(?:agent-kit-startup\/agent-kit|mission-kit\/cli)(?![\w-])/i;
 
 /** True when ALLOW_PUBLIC_PUSH=1 is set inline on the segment or in process.env. */
 function segmentHasAllowPublicPushEnv(segment: string): boolean {
@@ -328,7 +330,8 @@ function pushTargetsPublicRepo(head: string, remotes?: Record<string, string> | 
 
 /**
  * `gh pr create` / `gh pr merge` explicitly targeting the public repo
- * (`-R`/`--repo agent-kit-startup/agent-kit` or a bare URL). Deliberately
+ * (`-R`/`--repo agent-kit-startup/agent-kit` or `mission-kit/cli`, or a bare
+ * URL). Deliberately
  * narrow: `gh issue *` (public-issue-triage's documented flow) and `gh api`
  * are not covered here — see the ADR amendment for the named gaps.
  */

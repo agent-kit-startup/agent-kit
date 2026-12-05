@@ -8,6 +8,16 @@ import { resolve } from "node:path";
 export const DEFAULT_HOST = "127.0.0.1";
 /** Env key for the opt-in LAN broadcast session token. */
 export const BROADCAST_TOKEN_ENV = "MISSION_CONTROL_TOKEN";
+
+/**
+ * Opt-in editor-forward mode (ADR 2026-11-20_mission-control-cursor-extension-host,
+ * accepted 2026-11-29; local-only ADR amend 2026-11-26). Set only by the Cursor
+ * side panel extension's starter env and valid only with a loopback bind:
+ * the Host guard accepts a loopback-literal hostname on any port (the editor's
+ * asExternalUri forward may land on a different local port) and a session
+ * token becomes required on loopback. Everything else stays as it is.
+ */
+export const EDITOR_FORWARD_ENV = "MISSION_CONTROL_EDITOR_FORWARD";
 /**
  * Env key for the repo whose `.cursor/`, git, and plans Mission Control snapshots.
  * Static assets still load from the kit tree that contains `dashboard/`.
@@ -400,25 +410,52 @@ export function tokensMatch(a, b) {
 /**
  * Resolve bind + token gate for Mission Control serve.
  * Non-loopback bind requires a valid MISSION_CONTROL_TOKEN (no warn-only 0.0.0.0).
+ * Editor-forward mode (MISSION_CONTROL_EDITOR_FORWARD=1) is valid only with a
+ * loopback bind and makes the session token required on loopback: through the
+ * editor's forward every request arrives from 127.0.0.1, so a loopback socket
+ * stops identifying the operator (ADR 2026-11-20 point 4).
  * @param {NodeJS.ProcessEnv | Record<string, string | undefined> | undefined} env - `undefined` falls back to `process.env`
  * @returns
- *   | { ok: true, host: string, tokenRequired: boolean, token: string | null, broadcast: boolean }
+ *   | { ok: true, host: string, tokenRequired: boolean, token: string | null, broadcast: boolean, editorForward: boolean }
  *   | { ok: false, error: string }
  */
 export function resolveBroadcastAuth(env = process.env) {
   const host = resolveBindHost(env?.HOST);
   const loopback = isLoopbackBindHost(host);
   const token = normalizeAuthToken(env?.[BROADCAST_TOKEN_ENV]);
+  const editorForward = env?.[EDITOR_FORWARD_ENV] === "1";
   if (!loopback) {
+    if (editorForward) {
+      return {
+        ok: false,
+        error: `${EDITOR_FORWARD_ENV} requires a loopback bind (got ${host}); it only covers the editor's own asExternalUri forward.`,
+      };
+    }
     if (!isValidBroadcastToken(token)) {
       return {
         ok: false,
         error: `Non-loopback bind (${host}) requires ${BROADCAST_TOKEN_ENV} (min ${BROADCAST_TOKEN_MIN_LEN} chars). Use /dashboard-broadcast or agent-kit dashboard-broadcast.`,
       };
     }
-    return { ok: true, host, tokenRequired: true, token, broadcast: true };
+    return { ok: true, host, tokenRequired: true, token, broadcast: true, editorForward: false };
   }
-  return { ok: true, host, tokenRequired: false, token: null, broadcast: false };
+  if (editorForward) {
+    if (!isValidBroadcastToken(token)) {
+      return {
+        ok: false,
+        error: `Loopback bind with ${EDITOR_FORWARD_ENV}=1 requires ${BROADCAST_TOKEN_ENV} (min ${BROADCAST_TOKEN_MIN_LEN} chars); through the editor's forward a loopback socket no longer identifies the operator.`,
+      };
+    }
+    return { ok: true, host, tokenRequired: true, token, broadcast: false, editorForward: true };
+  }
+  return {
+    ok: true,
+    host,
+    tokenRequired: false,
+    token: null,
+    broadcast: false,
+    editorForward: false,
+  };
 }
 
 /**
@@ -1385,9 +1422,15 @@ export function isAllowedOrigin(origin, port) {
  * loopback literal (`localhost`, `127.0.0.1`, `[::1]`) on `port`. In broadcast
  * mode a LAN IPv4 literal of this machine (or the IPv4 bind host) on `port` is
  * accepted too. A hostname that merely resolves here (rebinding) never is.
+ * In editor-forward mode (ADR 2026-11-20 point 4, accepted 2026-11-29) the
+ * loopback literals are accepted on any port, because the editor's
+ * asExternalUri forward may land on a different local port; a hostname that is
+ * not a loopback literal still answers 421, so the DNS-rebinding defence
+ * (which rests on the name) holds. The token gate (tokenRequired on loopback
+ * in that mode) covers the rest.
  * @param {unknown} hostHeader
  * @param {unknown} port
- * @param {{ broadcast?: boolean, lanAddresses?: string[], bindHost?: string }} [opts]
+ * @param {{ broadcast?: boolean, editorForward?: boolean, lanAddresses?: string[], bindHost?: string }} [opts]
  */
 export function isAllowedHostHeader(hostHeader, port, opts = {}) {
   if (!hostHeader || typeof hostHeader !== "string") return false;
@@ -1398,10 +1441,15 @@ export function isAllowedHostHeader(hostHeader, port, opts = {}) {
     return false;
   }
   if (url.username || url.password || url.pathname !== "/") return false;
-  const resolvedPort = url.port || "80";
-  if (resolvedPort !== String(port)) return false;
   const name = url.hostname.toLowerCase();
-  if (name === "localhost" || name === "127.0.0.1" || name === "[::1]") return true;
+  const loopbackLiteral = name === "localhost" || name === "127.0.0.1" || name === "[::1]";
+  const resolvedPort = url.port || "80";
+  if (resolvedPort !== String(port)) {
+    // Editor-forward mode: the editor's forward may land on a different
+    // local port, but only a loopback literal is ever relaxed.
+    return opts.editorForward === true && loopbackLiteral;
+  }
+  if (loopbackLiteral) return true;
   if (!opts.broadcast) return false;
   // The operator-chosen bind host (not a wildcard) names this server by definition.
   const bind = typeof opts.bindHost === "string" ? opts.bindHost.trim().toLowerCase() : "";

@@ -88,8 +88,12 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      # Dual slug until the mission-kit transfer (plan missionkit-rename r1):
+      # agent-kit-startup/agent-kit-dev now, mission-kit/agent-kit-dev after.
       - name: Registry catalog parity
-        if: github.repository == 'agent-kit-startup/agent-kit-dev'
+        if: >-
+          github.repository == 'agent-kit-startup/agent-kit-dev'
+          || github.repository == 'mission-kit/agent-kit-dev'
         run: node scripts/build-registry.mjs && git diff --exit-code registry/registry.json
 
       - name: Typecheck
@@ -104,18 +108,23 @@ jobs:
       - name: Build
         run: pnpm build
 
-      # Private-origin allowlist (SoT: agent-kit-startup/agent-kit-dev).
+      # Private-origin allowlist (SoT: agent-kit-startup/agent-kit-dev, then
+      # mission-kit/agent-kit-dev after the transfer; both slugs accepted in r1).
       # Fail-safe: forks / renames / second mirrors skip private-only steps.
       # Adding another allowlisted step requires updating the exact-count pin in
       # packages/cli/src/dashboard/ci-private-origin-allowlist.test.ts.
       # Job-level `if` cannot read vars.PUBLIC_REPO_URL; that var redirects the
       # sync target (push + gh --repo) below, never this guard. See ADR 2026-07-29.
       - name: Authority graph parity
-        if: github.repository == 'agent-kit-startup/agent-kit-dev'
+        if: >-
+          github.repository == 'agent-kit-startup/agent-kit-dev'
+          || github.repository == 'mission-kit/agent-kit-dev'
         run: pnpm evidence:authority-graph:check
 
       - name: Public-deny-link guard
-        if: github.repository == 'agent-kit-startup/agent-kit-dev'
+        if: >-
+          github.repository == 'agent-kit-startup/agent-kit-dev'
+          || github.repository == 'mission-kit/agent-kit-dev'
         run: |
           pnpm check:public-deny-links
           # Content denylist + allowlist dry-run (same guards as tag-gated sync-public).
@@ -123,7 +132,9 @@ jobs:
           node scripts/sync-public.mjs --dry-run
 
       - name: Evidence checks
-        if: github.repository == 'agent-kit-startup/agent-kit-dev'
+        if: >-
+          github.repository == 'agent-kit-startup/agent-kit-dev'
+          || github.repository == 'mission-kit/agent-kit-dev'
         run: |
           # Closed CHANGELOG section for package.json version must carry public
           # notes, or tag CI sync-landing fails closed after the tag.
@@ -185,7 +196,8 @@ jobs:
   # squash only, auto-merge disabled) lets the --admin squash retry land. Opt out:
   # PUBLIC_SYNC_AUTO_MERGE=false.
   # The job fails if the public build is red or the squash merge does not land.
-  # Private-origin allowlist only (SoT: agent-kit-startup/agent-kit-dev).
+  # Private-origin allowlist only (SoT: agent-kit-startup/agent-kit-dev, then
+  # mission-kit/agent-kit-dev after the transfer; both slugs accepted in r1).
   # Path C mirrors ci.yml; public / forks have no App key by design.
   # Adding another allowlisted site (this job `if` counts) requires updating the
   # exact-count pin in packages/cli/src/dashboard/ci-private-origin-allowlist.test.ts.
@@ -195,7 +207,8 @@ jobs:
   sync-public:
     needs: build
     if: >-
-      github.repository == 'agent-kit-startup/agent-kit-dev'
+      (github.repository == 'agent-kit-startup/agent-kit-dev'
+        || github.repository == 'mission-kit/agent-kit-dev')
       && (startsWith(github.ref, 'refs/tags/v')
           || (github.event_name == 'workflow_dispatch'
               && github.event.inputs.sync_public == 'true'))
@@ -287,10 +300,14 @@ jobs:
   # admin bypass for a creation rule would also re-allow tag delete/move.
   # Pinned in packages/cli/src/dashboard/ci-private-origin-allowlist.test.ts
   # (exactly one public-origin site, no secrets, ubuntu-latest, id-token: write).
+  # Public-origin dual slug (plan missionkit-rename r1): the Trusted Publisher
+  # record is re-pointed in the r3 transfer window, so both slugs run this job
+  # until then; exactly one public-origin guard site (two slugs).
   publish-npm:
     needs: build
     if: >-
-      github.repository == 'agent-kit-startup/agent-kit'
+      (github.repository == 'agent-kit-startup/agent-kit'
+        || github.repository == 'mission-kit/cli')
       && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -367,7 +384,8 @@ jobs:
   publish-oligarchy-engine:
     needs: build
     if: >-
-      github.repository == 'agent-kit-startup/agent-kit'
+      (github.repository == 'agent-kit-startup/agent-kit'
+        || github.repository == 'mission-kit/cli')
       && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -479,7 +497,8 @@ jobs:
     needs: [build, sync-public]
     if: >-
       always()
-      && github.repository == 'agent-kit-startup/agent-kit-dev'
+      && (github.repository == 'agent-kit-startup/agent-kit-dev'
+        || github.repository == 'mission-kit/agent-kit-dev')
       && needs.build.result == 'success'
       && (needs.sync-public.result == 'success' || needs.sync-public.result == 'skipped')
       && (startsWith(github.ref, 'refs/tags/v')
@@ -539,7 +558,8 @@ jobs:
   publish-engine:
     needs: [build, sync-public]
     if: >-
-      github.repository == 'agent-kit-startup/agent-kit-dev'
+      (github.repository == 'agent-kit-startup/agent-kit-dev'
+        || github.repository == 'mission-kit/agent-kit-dev')
       && startsWith(github.ref, 'refs/tags/v')
     environment: public-sync
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}

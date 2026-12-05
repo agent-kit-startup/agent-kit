@@ -1,0 +1,54 @@
+{
+  "name": "mc-cursor-extension",
+  "displayName": "Mission Kit Mission Control",
+  "description": "Mission Control inside Cursor: a read-only side panel that frames the workspace's own loopback panel (ADR 2026-11-20_mission-control-cursor-extension-host, accepted 2026-11-29). Spike: not yet published; local VSIX install only.",
+  "version": "0.0.0-spike.3",
+  "publisher": "mission-kit",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./src/extension.js",
+  "extensionKind": ["workspace"],
+  "activationEvents": [
+    "onView:missionKit.missionControl"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "missionKit",
+          "title": "Mission Kit",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "missionKit": [
+        {
+          "id": "missionKit.missionControl",
+          "name": "Mission Control",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "missionKit.missionControl.reveal",
+        "title": "Mission Control: Open in Side Panel"
+      },
+      {
+        "command": "missionKit.missionControl.testAddPlugin",
+        "title": "Mission Control (dev): try cursor.plugins.addPlugin (evidence only)"
+      }
+    ]
+  },
+  "scripts": {
+    "package:vsix": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.2.1"
+  }
+}

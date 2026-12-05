@@ -18,7 +18,11 @@ concurrency:
 
 jobs:
   scan:
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    # CI_RUNNER_SCAN sends this job alone to another self-hosted runner (the
+    # android-arm64 phone of the Mini Runner recipe). The job is not a required
+    # check, so a slow or offline phone never blocks a merge; delete the
+    # variable to fall back to CI_RUNNER.
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_SCAN || vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Job temp dir in RUNNER_TEMP
         # The runner empties RUNNER_TEMP at the start and end of every job, so

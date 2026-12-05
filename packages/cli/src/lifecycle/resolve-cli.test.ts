@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentKitManifest } from "../manifest/types.js";
-import { DEFAULT_REGISTRY_URL } from "../registry/resolve.js";
+import { DEFAULT_REGISTRY_URL, RENAMED_REGISTRY_URL } from "../registry/resolve.js";
 import { resolveRegistryFromCli } from "./resolve-cli.js";
 
 const resolveRootMock = vi.hoisted(() => vi.fn());
@@ -43,6 +43,15 @@ describe("resolveRegistryFromCli registry source notice", () => {
     await resolveRegistryFromCli({ cwd: "/p", manifest: manifestWith(DEFAULT_REGISTRY_URL, "v1") });
     expect(infoMock).toHaveBeenCalledTimes(1);
     expect(infoMock).toHaveBeenCalledWith(`registry: ${DEFAULT_REGISTRY_URL}@v1 (from manifest)`);
+    expect(warnMock).not.toHaveBeenCalled();
+  });
+
+  it("treats the renamed storefront url (mission-kit/cli) as the default registry", async () => {
+    // missionkit-rename r1: after the r3 transfer the registry lives at
+    // RENAMED_REGISTRY_URL; manifest comparisons accept both slugs, so no
+    // trust warning fires for either one.
+    await resolveRegistryFromCli({ cwd: "/p", manifest: manifestWith(RENAMED_REGISTRY_URL, "v1") });
+    expect(infoMock).toHaveBeenCalledWith(`registry: ${RENAMED_REGISTRY_URL}@v1 (from manifest)`);
     expect(warnMock).not.toHaveBeenCalled();
   });
 

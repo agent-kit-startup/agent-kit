@@ -18,9 +18,25 @@ const ciYmlPath = resolve(repoRoot, ".github/workflows/ci.yml");
 describe("ci.yml private-origin allowlist pin", () => {
   const ciPresent = existsSync(ciYmlPath);
   const body = ciPresent ? readFileSync(ciYmlPath, "utf8") : "";
+  // Dual slug (plan missionkit-rename r1): every private-origin allowlist site and
+  // every public-origin site accepts the pre-transfer slug and the post-transfer
+  // slug. The r3 transfer window flips the new slug to primary; both slugs run
+  // until then. Counting each slug separately keeps the exact-count pins tight.
   const allowlist = "github.repository == 'agent-kit-startup/agent-kit-dev'";
+  const allowlistRenamed = "github.repository == 'mission-kit/agent-kit-dev'";
+  const publicSlug = "github.repository == 'agent-kit-startup/agent-kit'";
+  const publicSlugRenamed = "github.repository == 'mission-kit/cli'";
   // Tolerant denylist pin (\s* around !=; single or double quotes), same technique as allowlist count.
   const denylistRe = /github\.repository\s*!=\s*['"]agent-kit-startup\/agent-kit['"]/;
+
+  /** Region of one build step: from its `- name:` line to the next step or the engine-artifact job. */
+  const stepBlock = (name: string): string => {
+    const start = body.indexOf(`\n      - name: ${name}\n`);
+    if (start < 0) return "";
+    const rest = body.slice(start + 1);
+    const next = rest.slice(1).search(/\n      - name: |\n    # Engine artifact/);
+    return next < 0 ? rest : rest.slice(0, next + 2);
+  };
 
   /** Body of one top-level job: from `  <name>:` to the next top-level job key. */
   const jobBlock = (name: string): string => {
@@ -31,11 +47,15 @@ describe("ci.yml private-origin allowlist pin", () => {
     return next < 0 ? rest : rest.slice(0, next + 2);
   };
 
-  it.skipIf(!ciPresent)("keeps the allowlist condition on the sync-public job if", () => {
-    const syncBlock = jobBlock("sync-public");
-    expect(syncBlock).toContain(allowlist);
-    expect(syncBlock).not.toMatch(denylistRe);
-  });
+  it.skipIf(!ciPresent)(
+    "keeps the allowlist condition (both slugs) on the sync-public job if",
+    () => {
+      const syncBlock = jobBlock("sync-public");
+      expect(syncBlock).toContain(allowlist);
+      expect(syncBlock).toContain(allowlistRenamed);
+      expect(syncBlock).not.toMatch(denylistRe);
+    },
+  );
 
   it.skipIf(!ciPresent)(
     "scopes the App key to the public-sync Environment on the two jobs that read it",
@@ -89,10 +109,15 @@ describe("ci.yml private-origin allowlist pin", () => {
       // publishing (provenance) works only from the public repo on a GitHub-hosted
       // runner; a secret or vars.CI_RUNNER here would undo both.
       // Two public-origin sites: publish-npm and publish-oligarchy-engine (next test).
+      // Dual slug (missionkit-rename r1): each site accepts the pre- and post-transfer
+      // storefront slug, so the Trusted Publisher re-point in r3 cannot skip the job.
       const publicOrigin = /github\.repository\s*==\s*'agent-kit-startup\/agent-kit'/g;
+      const publicOriginRenamed = /github\.repository\s*==\s*'mission-kit\/cli'/g;
       expect(body.match(publicOrigin)?.length).toBe(2);
+      expect(body.match(publicOriginRenamed)?.length).toBe(2);
       const publishBlock = jobBlock("publish-npm");
       expect(publishBlock).toMatch(publicOrigin);
+      expect(publishBlock).toMatch(publicOriginRenamed);
       expect(publishBlock).toContain("startsWith(github.ref, 'refs/tags/v')");
       expect(publishBlock).toMatch(/^ {4}runs-on: ubuntu-latest$/m);
       expect(publishBlock).toContain("id-token: write");
@@ -113,6 +138,7 @@ describe("ci.yml private-origin allowlist pin", () => {
       // packs with --dry-run only; the first publish is the operator's.
       const block = jobBlock("publish-oligarchy-engine");
       expect(block).toMatch(/github\.repository\s*==\s*'agent-kit-startup\/agent-kit'/);
+      expect(block).toMatch(/github\.repository\s*==\s*'mission-kit\/cli'/);
       expect(block).toContain("startsWith(github.ref, 'refs/tags/v')");
       expect(block).toMatch(/^ {4}runs-on: ubuntu-latest$/m);
       expect(block).toContain("id-token: write");
@@ -138,7 +164,7 @@ describe("ci.yml private-origin allowlist pin", () => {
   });
 
   it.skipIf(!ciPresent)(
-    "keeps private-only build steps on the same allowlist (exactly seven sites, no denylist)",
+    "keeps private-only build steps on the same allowlist (exactly seven sites per slug, no denylist)",
     () => {
       expect(body).toContain("Authority graph parity");
       expect(body).toContain("Public-deny-link guard");
@@ -146,26 +172,50 @@ describe("ci.yml private-origin allowlist pin", () => {
       expect(body).toContain("Registry catalog parity");
       expect(body).toContain("sync-landing:");
       expect(body).toContain("publish-engine:");
-      // Exactly seven allowlist sites today: 4 build steps + sync-public + sync-landing +
-      // publish-engine (publish-npm itself is public-origin only since ADR
-      // 2026-10-26_npm-publish-from-public-repo-oidc-provenance; the private NPM_TOKEN
-      // fallback job was removed after v6.11.0 proved provenance).
+      // Exactly seven allowlist sites today per slug: 4 build steps + sync-public +
+      // sync-landing + publish-engine (publish-npm itself is public-origin only since
+      // ADR 2026-10-26_npm-publish-from-public-repo-oidc-provenance; the private
+      // NPM_TOKEN fallback job was removed after v6.11.0 proved provenance).
+      // Missionkit-rename r1: each site accepts both slugs, so both counts are 7.
       // Maintenance: changing this count requires matching comments at every counted site in
       // .github/workflows/ci.yml (build private-only steps, sync-public, sync-landing,
       // publish-engine).
-      const matches = body.match(/github\.repository\s*==\s*'agent-kit-startup\/agent-kit-dev'/g);
-      expect(matches?.length).toBe(7);
+      const oldMatches = body.match(
+        /github\.repository\s*==\s*'agent-kit-startup\/agent-kit-dev'/g,
+      );
+      const renamedMatches = body.match(/github\.repository\s*==\s*'mission-kit\/agent-kit-dev'/g);
+      expect(oldMatches?.length).toBe(7);
+      expect(renamedMatches?.length).toBe(7);
+      // Every counted site carries both slugs: the 4 private-only build steps and
+      // the three private-only jobs.
+      for (const step of [
+        "Registry catalog parity",
+        "Authority graph parity",
+        "Public-deny-link guard",
+        "Evidence checks",
+      ]) {
+        const block = stepBlock(step);
+        expect(block, step).toContain(allowlist);
+        expect(block, step).toContain(allowlistRenamed);
+      }
+      for (const job of ["sync-public", "sync-landing", "publish-engine"]) {
+        const block = jobBlock(job);
+        expect(block, job).toContain(allowlist);
+        expect(block, job).toContain(allowlistRenamed);
+      }
       expect(body).not.toMatch(denylistRe);
     },
   );
 
   const sigScanPath = resolve(repoRoot, ".github/workflows/signature-scan.yml");
   it.skipIf(!existsSync(sigScanPath))(
-    "keeps the signature-scan workflow job on the same allowlist (its script is not public-synced)",
+    "keeps the signature-scan workflow job on the same allowlist, both slugs (its script is not public-synced)",
     () => {
       const wf = readFileSync(sigScanPath, "utf8");
-      const matches = wf.match(/github\.repository\s*==\s*'agent-kit-startup\/agent-kit-dev'/g);
-      expect(matches?.length).toBe(1);
+      const oldMatches = wf.match(/github\.repository\s*==\s*'agent-kit-startup\/agent-kit-dev'/g);
+      const renamedMatches = wf.match(/github\.repository\s*==\s*'mission-kit\/agent-kit-dev'/g);
+      expect(oldMatches?.length).toBe(1);
+      expect(renamedMatches?.length).toBe(1);
       expect(wf).toContain("signature-scan:");
       expect(wf).toContain("sh scripts/ci-pr-signature-scan.sh");
       expect(wf).not.toMatch(denylistRe);

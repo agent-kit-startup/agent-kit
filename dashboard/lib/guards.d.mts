@@ -16,6 +16,7 @@ type GitStatusFile = {
 
 export const DEFAULT_HOST: "127.0.0.1";
 export const BROADCAST_TOKEN_ENV: "MISSION_CONTROL_TOKEN";
+export const EDITOR_FORWARD_ENV: "MISSION_CONTROL_EDITOR_FORWARD";
 export const REPO_ROOT_ENV: "MISSION_CONTROL_REPO_ROOT";
 export const KIT_ROOT_ENV_KEYS: readonly ["MISSION_CONTROL_KIT_ROOT", "AGENT_KIT_HOME"];
 export const BROADCAST_TOKEN_MIN_LEN: 16;
@@ -112,10 +113,15 @@ export function normalizeAuthToken(raw: unknown): string;
 export function isValidBroadcastToken(token: unknown): boolean;
 export function generateBroadcastToken(): string;
 export function tokensMatch(a: unknown, b: unknown): boolean;
-export function resolveBroadcastAuth(
-  env?: ProcessEnvLike,
-):
-  | { ok: true; host: string; tokenRequired: boolean; token: string | null; broadcast: boolean }
+export function resolveBroadcastAuth(env?: ProcessEnvLike):
+  | {
+      ok: true;
+      host: string;
+      tokenRequired: boolean;
+      token: string | null;
+      broadcast: boolean;
+      editorForward: boolean;
+    }
   | { ok: false; error: string };
 export function extractRequestToken(req: GuardRequest, url: URL): string;
 export function authorizeMissionControlRequest(
@@ -152,7 +158,12 @@ export function isAllowedOrigin(origin: unknown, port: unknown): boolean;
 export function isAllowedHostHeader(
   hostHeader: unknown,
   port: unknown,
-  opts?: { broadcast?: boolean; lanAddresses?: string[]; bindHost?: string },
+  opts?: {
+    broadcast?: boolean;
+    editorForward?: boolean;
+    lanAddresses?: string[];
+    bindHost?: string;
+  },
 ): boolean;
 export function applyCorsHeaders(
   req: GuardRequest,

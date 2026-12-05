@@ -452,6 +452,7 @@ const server = createServer((req, res) => {
   if (
     !isAllowedHostHeader(req.headers?.host, PORT, {
       broadcast: authResolved.broadcast,
+      editorForward: authResolved.editorForward === true,
       bindHost: HOST,
       lanAddresses: LAN_ADDRESSES,
     })
