@@ -10,6 +10,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+## [6.29.0] - 2026-12-05
+
+### Added
+
+- Mission Control: opt-in editor-forward mode for the Cursor side panel (ADR 2026-11-20_mission-control-cursor-extension-host, accepted 2026-11-29). `agent-kit dashboard` started with `MISSION_CONTROL_EDITOR_FORWARD=1` plus `MISSION_CONTROL_TOKEN` accepts a loopback-literal `Host` on any port (the editor's `asExternalUri` forward may land on a different local port) and requires the session token on loopback; non-loopback names still get 421, config writes through a forwarded origin still get 403, and a non-loopback bind with the mode is refused at start. New `mc-cursor-extension` spike package (not published): a read-only activity-bar webview that frames the workspace's own panel, with a developer command that tries the unofficial `vscode.cursor.plugins.addPlugin` for evidence.
+
+### Changed
+
+- The shell guard and the `pre-push` hook also deny direct writes to the public mirror under its future name (`mission-kit/cli`), and the registry URL trust check accepts both storefront URLs, so the planned repository transfer cannot silently disable a guard. No repository or package is renamed in this release.
+
+### Fixed
+
+- README: the Claude Code line now gives `install --claude` (or `update --claude` on an existing install) instead of a command that does not exist. SECURITY now names the latest release as supported, and PRIVACY documents that the update check is on by default since 6.24.0 (notify only) with its CI, env and config opt-outs.
+
 ## [6.28.0] - 2026-12-02
 
 ### Added

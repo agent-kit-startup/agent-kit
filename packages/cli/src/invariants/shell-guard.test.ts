@@ -368,6 +368,39 @@ describe("evaluateShellCommand", () => {
     }
   });
 
+  // Renamed slugs (plan missionkit-rename r1): the public mirror becomes
+  // mission-kit/cli in the r3 transfer; these must keep being guarded from day one.
+  it("denies git push directly targeting the renamed public repo (mission-kit/cli) by URL or -R/--repo", () => {
+    const denyForms = [
+      "git push https://github.com/mission-kit/cli.git HEAD:main",
+      "git push git@github.com:mission-kit/cli.git staging",
+      "gh pr create --repo mission-kit/cli --base main --head sync/x",
+      "gh pr merge 12 -R mission-kit/cli --squash",
+    ];
+    for (const cmd of denyForms) {
+      const r = evaluateShellCommand(cmd);
+      expect(r.permission, cmd).toBe("deny");
+      expect(r.rule, cmd).toBe("public-repo-direct-write");
+    }
+  });
+
+  it("does not confuse the renamed private repo (mission-kit/agent-kit-dev) with the public mirror", () => {
+    const allowForms = [
+      "git push https://github.com/mission-kit/agent-kit-dev.git staging",
+      "gh pr create --repo mission-kit/agent-kit-dev --base staging --head feat/x",
+    ];
+    for (const cmd of allowForms) {
+      expect(evaluateShellCommand(cmd).permission, cmd).toBe("allow");
+    }
+  });
+
+  it("resolves a named remote to the renamed public repo via opts.remotes", () => {
+    const remotes = { public: "https://github.com/mission-kit/cli.git" };
+    const r = evaluateShellCommand("git push public HEAD:main", { remotes });
+    expect(r.permission).toBe("deny");
+    expect(r.rule).toBe("public-repo-direct-write");
+  });
+
   it("resolves a named remote to the public repo via opts.remotes", () => {
     const remotes = { public: "https://github.com/agent-kit-startup/agent-kit.git" };
     const r = evaluateShellCommand("git push public HEAD:main", { remotes });
@@ -400,6 +433,12 @@ describe("evaluateShellCommand", () => {
     expect(
       evaluateShellCommand(
         "ALLOW_PUBLIC_PUSH=1 git push https://github.com/agent-kit-startup/agent-kit.git sync/x",
+      ).permission,
+    ).toBe("allow");
+    // Renamed slug (missionkit-rename r1) gets the same authorized bypass.
+    expect(
+      evaluateShellCommand(
+        "ALLOW_PUBLIC_PUSH=1 git push https://github.com/mission-kit/cli.git sync/x",
       ).permission,
     ).toBe("allow");
     process.env.ALLOW_PUBLIC_PUSH = "1";

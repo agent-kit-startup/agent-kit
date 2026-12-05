@@ -22,10 +22,13 @@ concurrency:
 
 jobs:
   signature-scan:
-    # Private-origin allowlist (SoT: agent-kit-startup/agent-kit-dev): .github/**
-    # is public-synced, scripts/ci-pr-signature-scan.sh is not. Pinned in
-    # packages/cli/src/dashboard/ci-private-origin-allowlist.test.ts.
-    if: github.repository == 'agent-kit-startup/agent-kit-dev'
+    # Private-origin allowlist (SoT: agent-kit-startup/agent-kit-dev, then
+    # mission-kit/agent-kit-dev after the transfer; both slugs accepted in r1).
+    # .github/** is public-synced, scripts/ci-pr-signature-scan.sh is not.
+    # Pinned in packages/cli/src/dashboard/ci-private-origin-allowlist.test.ts.
+    if: >-
+      github.repository == 'agent-kit-startup/agent-kit-dev'
+      || github.repository == 'mission-kit/agent-kit-dev'
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Job temp dir in RUNNER_TEMP

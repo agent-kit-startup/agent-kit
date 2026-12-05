@@ -28,6 +28,14 @@ export { acquireCacheLock, refreshLockOwner, releaseCacheLock };
 export const DEFAULT_REGISTRY_URL = "https://github.com/agent-kit-startup/agent-kit";
 export const DEFAULT_REGISTRY_REF = "main";
 
+/**
+ * Post-transfer storefront slug (plan missionkit-rename r1; ADR
+ * 2026-11-26_missionkit-rename-cli-outpost-org): the public registry moves to
+ * mission-kit/cli in the r3 transfer window. Both URLs name the same registry,
+ * so manifest comparisons accept either; the constant flips in r4.
+ */
+export const RENAMED_REGISTRY_URL = "https://github.com/mission-kit/cli";
+
 // url/ref can come from a project's committed .cursor/agent-kit.json — treat as
 // untrusted input. Restrict to https and block git argument injection (leading -)
 // and exotic transports (ext::, file://, ssh aliases) that can execute commands.
