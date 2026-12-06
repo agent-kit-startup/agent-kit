@@ -30,6 +30,7 @@ Bare `oligarchy` is taken on most networks; bare `outpost` has not been checked.
 |---------|---------|-------|--------|
 | GitHub | [mission-kit](https://github.com/mission-kit) | Organization | Live (created 2026-11-21; type checked with `gh api users/mission-kit` on 2026-11-22). The public repositories move here as `mission-kit/cli` and `mission-kit/outpost` under plan `missionkit-rename-2026-11-22` |
 | GitHub | [agent-kit-startup](https://github.com/agent-kit-startup) | Operator's personal account (not an organization) | Live; owns the public `agent-kit` and `colony` repositories until the rename plan transfers them |
+| GitHub Discussions | [agent-kit-startup/agent-kit Discussions](https://github.com/agent-kit-startup/agent-kit/discussions) | Q&A and community home | Live (enabled by the operator 2026-12-04; `has_discussions=true` and six categories, Q&A included, checked with `gh api` on 2026-12-05). Moves with the repository to `mission-kit/cli` |
 | X | [@missionKitAgent](https://x.com/missionKitAgent) | Product account | Live. `missionkit` is taken on X (2026-11-21), so the recommendation is to keep this account; `missionkitio` and `missionkithq` appear free if a rename is ever wanted |
 | X, LinkedIn | Operator's personal accounts | Maker accounts | Used as maker accounts; handles are not recorded here |
 
@@ -100,25 +101,22 @@ Status words: **taken** (a profile answers at that URL), **free** (the URL answe
 | ENS | `.eth` registration is priced per year in the ENSv2 registrar ([ETH registrar](https://docs.ens.domains/ensv2/eth-registrar/)) | n/a | n/a |
 | Lobsters | n/a | n/a | Invite-only; self-promotion under a quarter of stories and comments ([about](https://lobste.rs/about)) |
 
-## Release mirror candidates
+## Release post networks
 
-The release mirror (to-do `c9-native-mirror`) only targets networks with a supported native posting path above:
+Since 2026-11-24 release posts are compose links the operator clicks after the Ask `release-post` ([pipeline](comms-publish-pipeline.md#release-posts-decided-2026-11-24-ask-then-compose-links-the-operator-clicks)); no network needs a posting API, token, spend or app approval for them. A row is active once its account exists:
 
-| Network | Path | Gate before a client is written |
-|---------|------|----------------------------------|
-| X | Paid API | Spend Ask |
-| Bluesky | App password | Account (to-do `c7-tier1-accounts`) |
-| Mastodon | Own instance | Instance (to-do `c8b-mastodon-instance`, deferred 2026-11-21) |
-| Threads | Threads API | App Review |
-| LinkedIn page | Community Management API | Vetted product approval |
-| Telegram, Matrix | Bot API, client-server API | Tier 3 hold: only if the operator activates the channel |
-| Discord | GitHub repository webhooks into `#releases` ([automation](community/discord-server.md#automation-zero-hosting)) | Server (to-do `c3-discord-create`); ADR open question (a) resolved 2026-11-21: the Release webhooks count as the release mirror |
+| Network | Compose path | Active after |
+|---------|--------------|--------------|
+| X | Web Intent, chained with `in_reply_to` (verified in to-do `c9-native-mirror`) | Live account @missionKitAgent |
+| Bluesky | Intent compose link, one condensed post unless a reply parameter is verified (c9) | Account (to-do `c7-tier1-accounts`) |
+| Mastodon | Own GoToSocial instance; no integrated web client ([docs](https://docs.gotosocial.org/en/latest/), read 2026-12-05), so a client compose link or copy-paste, chosen in c9 | Instance (to-do `c8b-mastodon-instance`, deferred 2026-12-05) |
+| Discord | GitHub repository webhooks into `#releases` ([automation](community/discord-server.md#automation-zero-hosting)), no Ask | Server (to-do `c3-discord-create`; Discord deferred 2026-12-05, the operator's account was suspended) |
 
-Not mirrored: Hacker News (never), Reddit (participation only), Substack (no posting API; canonical cross-post by hand), Hashnode (paid plan), Product Hunt (no posting endpoint), Instagram and TikTok (image and video formats, approval or audit; hold tier).
+Not in release posts: Hacker News (never), Reddit (participation only), Threads, LinkedIn page, Telegram and Matrix (no release path after 2026-11-24; a future one needs its own decision), Substack (canonical cross-post by hand), Hashnode, Product Hunt, Instagram and TikTok.
 
 ## Owed
 
-- Operator steps: Discord server and GitHub Discussions (to-do `c3-discord-create`), Tier 1 accounts (to-do `c7-tier1-accounts`), Tier 2, Tier 3 and web3 handles (to-do `c8-claim-handles`). Each records its live URL in this file.
+- GitHub Discussions: live, enabled by the operator 2026-12-04 (https://github.com/agent-kit-startup/agent-kit/discussions, `has_discussions=true` checked with `gh api` on 2026-12-05). Operator steps: Discord server (to-do `c3-discord-create`, deferred 2026-12-05), Tier 1 accounts (to-do `c7-tier1-accounts`), Tier 2, Tier 3 and web3 handles (to-do `c8-claim-handles`). Each records its live URL in this file.
 - Rows marked undetermined are settled at signup: the operator tries the first-choice handle, then the fallbacks in order.
 - Outpost column: re-run the read-only checks above for `outpost`, `outposthde` and `missionkitoutpost` (same methods, dated) before the c7 and c8 signups; until then the operator checks at signup. Colony handles are no longer reserved.
-- Credentials round (separate): `community@missionkit.io` alias, Discord bot token, per-network API tokens and app approvals, the X spend Ask, the fediverse host.
+- Credentials round (separate): `community@missionkit.io` alias, Discord bot token, the fediverse host (release posts need no network token since 2026-11-24).

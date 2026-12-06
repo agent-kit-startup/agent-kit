@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  checkPromoteAncestry,
   DEFAULT_PROMOTE_MERGE_WAIT_MS,
   formatPromoteMergeWaitResult,
   MAX_PROMOTE_MERGE_WAIT_MS,
@@ -10,7 +11,9 @@ import {
   PROMOTE_MERGE_WAIT_CONFIG_KEY,
   PROMOTE_MERGE_WAIT_LABELS,
   type PromotePrState,
+  parsePromoteCompare,
   parsePromotePrView,
+  promoteCompareArgs,
   promoteMergePollDelays,
   resolvePromoteMergeWaitMs,
   waitForPromoteMerge,
@@ -22,6 +25,7 @@ const open: PromotePrState = {
   mergeCommit: null,
   mergeStateStatus: "CLEAN",
   url: "https://github.com/o/r/pull/1386",
+  headRefOid: null,
 };
 const merged: PromotePrState = {
   state: "MERGED",
@@ -29,6 +33,7 @@ const merged: PromotePrState = {
   mergeCommit: "9674a78e",
   mergeStateStatus: "UNKNOWN",
   url: open.url,
+  headRefOid: null,
 };
 
 describe("promote merge wait: Ask and config contract", () => {
@@ -162,5 +167,106 @@ describe("formatPromoteMergeWaitResult", () => {
     const text = formatPromoteMergeWaitResult(1386, { outcome: "merged", pr: merged, polls: 2 });
     expect(text).toContain("merged");
     expect(text).toContain("9674a78e");
+  });
+});
+
+describe("promote ancestry check (squash or rebase promote)", () => {
+  const head = "da5609a36a";
+  const pr: PromotePrState = { ...merged, mergeCommit: "ff1a241141", headRefOid: head };
+
+  it("parses headRefOid from gh pr view", () => {
+    const json = JSON.stringify({ state: "MERGED", mergeCommit: { oid: "m1" }, headRefOid: "h1" });
+    expect(parsePromotePrView(json)?.headRefOid).toBe("h1");
+  });
+
+  it("compares the merge commit to the PR head with gh api, optionally on another repo", () => {
+    expect(promoteCompareArgs("m1", "h1")).toEqual([
+      "api",
+      "repos/{owner}/{repo}/compare/m1...h1",
+      "--jq",
+      "{status: .status, ahead_by: .ahead_by}",
+    ]);
+    expect(promoteCompareArgs("m1", "h1", "o/r")[1]).toBe("repos/o/r/compare/m1...h1");
+  });
+
+  it("parses the compare projection and rejects junk", () => {
+    expect(parsePromoteCompare('{"status":"behind","ahead_by":0}')).toEqual({
+      status: "behind",
+      aheadBy: 0,
+    });
+    expect(parsePromoteCompare("nope")).toBeNull();
+    expect(parsePromoteCompare('{"status":"behind"}')).toBeNull();
+    expect(parsePromoteCompare('{"status":"x","ahead_by":-1}')).toBeNull();
+  });
+
+  it("ok when the head is a parent of the merge commit (merge commit promote)", async () => {
+    const readCompare = vi.fn().mockResolvedValue('{"status":"behind","ahead_by":0}');
+    const a = await checkPromoteAncestry({ pr, readCompare });
+    expect(readCompare).toHaveBeenCalledWith("ff1a241141", head);
+    expect(a).toEqual({ status: "ok", head, mergeCommit: "ff1a241141" });
+  });
+
+  it("squash_or_rebase when the head is outside main's history (squash or rebase promote)", async () => {
+    const a = await checkPromoteAncestry({
+      pr,
+      readCompare: async () => '{"status":"diverged","ahead_by":3}',
+    });
+    expect(a).toEqual({ status: "squash_or_rebase", head, mergeCommit: "ff1a241141", aheadBy: 3 });
+  });
+
+  it("squash_or_rebase for a rebase promote too (rebased copies: head diverged by its commit count)", async () => {
+    const readCompare = vi.fn().mockResolvedValue('{"status":"diverged","ahead_by":12}');
+    const a = await checkPromoteAncestry({ pr, readCompare });
+    expect(a).toEqual({ status: "squash_or_rebase", head, mergeCommit: "ff1a241141", aheadBy: 12 });
+  });
+
+  it("unknown, never a throw, on an API error, junk, or missing SHAs", async () => {
+    expect(
+      await checkPromoteAncestry({
+        pr,
+        readCompare: async () => {
+          throw new Error("HTTP 404: Not Found\nmore");
+        },
+      }),
+    ).toEqual({ status: "unknown", note: "HTTP 404: Not Found" });
+    expect(await checkPromoteAncestry({ pr, readCompare: async () => "junk" })).toEqual({
+      status: "unknown",
+      note: "unreadable compare response",
+    });
+    const readCompare = vi.fn();
+    expect((await checkPromoteAncestry({ pr: merged, readCompare })).status).toBe("unknown");
+    expect(readCompare).not.toHaveBeenCalled();
+  });
+
+  it("the report names what broke and the repair, and never tells the agent to repair it in the prod session", () => {
+    const text = formatPromoteMergeWaitResult(1716, {
+      outcome: "merged",
+      pr,
+      polls: 1,
+      ancestry: { status: "squash_or_rebase", head, mergeCommit: "ff1a241141", aheadBy: 3 },
+    });
+    expect(text).toContain("exit 4");
+    expect(text).toContain(
+      `PR head ${head} (the staging tip) is not a parent of main's merge commit`,
+    );
+    expect(text).toContain("squash or rebase merge");
+    expect(text).toContain("git merge --no-ff origin/main");
+    expect(text).toContain("empty diff");
+    expect(text).toContain("merge it with a merge commit, never squash or rebase");
+    expect(text).toContain("do not back-merge in this prod session");
+    expect(text).toContain("the tag and the post-prod verification still run");
+    expect(text).toContain("agent-kit promote rules --base main");
+    expect(text).not.toContain("main ruleset: merge commit only");
+  });
+
+  it("an unknown check is one note on the merged line", () => {
+    const text = formatPromoteMergeWaitResult(7, {
+      outcome: "merged",
+      pr,
+      polls: 1,
+      ancestry: { status: "unknown", note: "gh not found" },
+    });
+    expect(text).toMatch(/^PR #7 merged as ff1a241141/);
+    expect(text).toContain("Ancestry check skipped (gh not found)");
   });
 });

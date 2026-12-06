@@ -2,7 +2,7 @@
 
 Kit-native first: community skill `mission-kit-comms`, agent `.cursor/agents/mission-kit-comms.md`, Ask questions (numbered-list fallback), optional local draft script. **n8n is not wired** and is not a Core Pack or factory dependency.
 
-Nothing in this pipeline performs an HTTP post to X, Discord, Slack, Medium, Substack, or HN today. The release mirror below exists as a dry-run script with every network gated: no network has a posting client yet.
+Nothing in this pipeline performs an HTTP post to X, Discord, Slack, Medium, Substack, or HN. Release posts are published by the operator from compose links (below); only the Discord Release webhook posts on its own.
 
 ## Flow
 
@@ -15,30 +15,27 @@ CHANGELOG / Release / calendar row
 
 Fail closed: if Ask is skipped, do not publish. The script's `--publish` flag exits non-zero on purpose.
 
-## Release mirror (decided 2026-11-19; script landed 2026-11-22, every network gated)
+## Release posts (decided 2026-11-24: Ask, then compose links the operator clicks)
 
 ```text
-/kit-prod Done for version X (operator production confirmation)
-  → local post-Done step (factory-only, never CI)
-  → release template for X from the closed CHANGELOG section
-  → one native API client per network, dry-run by default
-  → one evidence line per network
+/kit-prod Done for version X (or the Colony release routine)
+  → agent writes the release thread from the closed CHANGELOG section (release template)
+  → operator Ask release-post: Post / Edit / Skip
+  → Post: one compose link per post (X intent, Bluesky intent, Mastodon compose link)
+  → operator clicks and publishes; pastes each X post URL back so post N+1 replies to post N
+  → one ledger line per network (version, network, posted URL)
 ```
 
 - Only a release already live on npm and missionkit.io, and only the [release template](comms-templates/release.md). Authored posts keep the Ask flow above.
-- One client per network on its native API; no third-party scheduler. Hacker News is excluded.
-- Idempotent per version and network; never prints a token; tokens come from the operator's untracked `.env` by the names in the env contract below, one secret per network (public identifiers such as a handle or an instance URL live in the script's network row, not in `.env`).
-- A step after Done never gates Done, never reopens it and never authorizes another tag. A failed or pending network is recorded as one follow-up line per network in the release's HANDOFF record (network, evidence, next step), with no automatic retry beyond the idempotent re-run, and is fixed outside the release. The fail-closed Done and post-prod rows of `/kit-prod` are unchanged.
-- Discord receives the release from the GitHub Release webhooks into `#releases` ([automation](community/discord-server.md#automation-zero-hosting)), not from the script; those webhooks count as the release mirror, limited to Release events.
+- The agent never types, clicks or schedules inside x.com or any other network and never drives a browser there (X automation rules). No posting token, no posting client, no third-party scheduler (Typefully, Buffer), no n8n. Hacker News is excluded.
+- X: Web Intent `https://x.com/intent/post?text=<urlencoded>`, from post 2 on with `&in_reply_to=<id of the previous post>`, emitted one at a time. Bluesky: `https://bsky.app/intent/compose?text=<urlencoded>`. Mastodon: a compose link on the own instance (GoToSocial has no integrated web client, so a client compose link or copy-paste, chosen in to-do `c9-native-mirror`). A network with no verified reply parameter gets one condensed post. Link shapes are verified against the official docs in c9 before the script emits them.
+- A network row is active only once its account exists (Bluesky after to-do `c7-tier1-accounts`, Mastodon after `c8b-mastodon-instance`).
+- A step after Done never gates Done, never reopens it and never authorizes another tag. `Skip`, an unfinished thread or a missing network is one follow-up line in the release's HANDOFF record (network, evidence, next step) and is fixed outside the release. The fail-closed Done and post-prod rows of `/kit-prod` are unchanged.
+- Discord receives the release from the GitHub Release webhooks into `#releases` ([automation](community/discord-server.md#automation-zero-hosting)): the only release path that posts without an Ask (server-side, Release events only, no authored text).
 
-```bash
-node .cursor/scripts/release-mirror.mjs --version X.Y.Z            # dry run: one line per network
-node .cursor/scripts/release-mirror.mjs --version X.Y.Z --apply --done-evidence "<the /kit-prod Done line>"
-```
+**Transition:** `.cursor/scripts/release-mirror.mjs` and `/kit-prod` section 6 still describe the earlier gated-client flow (every network gated, nothing posts). To-do `c9-native-mirror` reworks them into the link builder and the Ask-then-links loop. Tests today: `node --test .cursor/scripts/release-mirror.test.mjs` (no network).
 
-The script refuses a version without a closed `CHANGELOG.md` section, renders only the two blocks of the release template (English, Short), keeps a ledger under `.cursor/comms-drafts/mirror/` (gitignored) so a re-run skips networks already posted, and prints `gated: <reason>` for a network whose client does not exist yet. A client is added to a network row only after that network's gate in [comms-presence.md](comms-presence.md) "Release mirror candidates" (spend Ask, app approval, account, instance). `/kit-prod` section 6 runs it after Done. Tests: `node --test .cursor/scripts/release-mirror.test.mjs` (no network).
-
-Record: ADR `2026-11-21_community-presence-discord-and-release-mirror` (Accepted 2026-11-22, amended for the rename). Channel dispositions: [comms-channel-map.md](comms-channel-map.md).
+Record: ADR `2026-11-21_community-presence-discord-and-release-mirror` (Accepted 2026-11-22, amended for the rename; amendment 2026-12-05 for compose links Accepted). Channel dispositions: [comms-channel-map.md](comms-channel-map.md).
 
 ## Draft script
 
@@ -78,13 +75,13 @@ Do **not** create a committed `.env` file (`.env` and `.env.*` are gitignored). 
 
 | Name | Used for | Required to draft? | Required to post? |
 |------|----------|--------------------|-------------------|
-| `MISSION_KIT_COMMS_X_BEARER` | X API: operator tools, and the release mirror once the X client exists (after the spend Ask) | no | yes, if the human uses an API client; mirror: yes |
-| `MISSION_KIT_COMMS_BLUESKY_APP_PASSWORD` | Release mirror, Bluesky app password (client after the account exists) | no | mirror: yes |
-| `MISSION_KIT_COMMS_MASTODON_TOKEN` | Release mirror, own instance (client after the instance exists; deferred) | no | mirror: yes |
-| `MISSION_KIT_COMMS_THREADS_TOKEN` | Release mirror, Threads (client after App Review) | no | mirror: yes |
-| `MISSION_KIT_COMMS_LINKEDIN_TOKEN` | Release mirror, LinkedIn page (client after the Community Management approval) | no | mirror: yes |
-| `MISSION_KIT_COMMS_TELEGRAM_BOT_TOKEN` | Release mirror, Telegram channel (Tier 3 hold) | no | mirror: yes |
-| `MISSION_KIT_COMMS_MATRIX_TOKEN` | Release mirror, Matrix room (Tier 3 hold) | no | mirror: yes |
+| `MISSION_KIT_COMMS_X_BEARER` | X API: operator tools only. Retired for release posts (compose links, 2026-11-24) | no | yes, if the human uses an API client |
+| `MISSION_KIT_COMMS_BLUESKY_APP_PASSWORD` | Retired for release posts (compose links, 2026-11-24); name kept until to-do `c9-native-mirror` removes it from `release-mirror.mjs` | no | no |
+| `MISSION_KIT_COMMS_MASTODON_TOKEN` | Retired for release posts (compose links, 2026-11-24); name kept until to-do `c9-native-mirror` removes it from `release-mirror.mjs` | no | no |
+| `MISSION_KIT_COMMS_THREADS_TOKEN` | Retired for release posts (2026-11-24); a future client needs its own decision | no | no |
+| `MISSION_KIT_COMMS_LINKEDIN_TOKEN` | Retired for release posts (2026-11-24); a future client needs its own decision | no | no |
+| `MISSION_KIT_COMMS_TELEGRAM_BOT_TOKEN` | Retired for release posts (2026-11-24); Tier 3 hold | no | no |
+| `MISSION_KIT_COMMS_MATRIX_TOKEN` | Retired for release posts (2026-11-24); Tier 3 hold | no | no |
 | `MISSION_KIT_COMMS_DISCORD_WEBHOOK` | Discord webhook | no | yes, if used |
 | `MISSION_KIT_DISCORD_BOT_TOKEN` | Discord bot token for [server provisioning](community/discord-server.md) (`discord-provision.mjs`); posts only the spec's pinned messages, after the apply Ask | no | yes, to apply |
 | `MISSION_KIT_DISCORD_GUILD_ID` | Discord server id (not a secret; kept beside the token) | no | yes, to apply |
@@ -93,7 +90,7 @@ Do **not** create a committed `.env` file (`.env` and `.env.*` are gitignored). 
 | `MISSION_KIT_COMMS_SUBSTACK_SESSION` | Substack | no | yes, if used |
 | `MISSION_KIT_GROK_API_KEY` | xAI API for the [Grok community manager bot](grok-community-manager.md) (triage/drafting only) | yes, for that bot | no |
 
-The draft script must not print env values. Webhooks that post without a recorded HITL decision are forbidden. For the release mirror only, the recorded decision is the `/kit-prod` production confirmation of that version; no other webhook, bot or client posts without a per-post Ask.
+The draft script must not print env values. Webhooks that post without a recorded HITL decision are forbidden. For the Discord Release webhook only, the recorded decision is the `/kit-prod` production confirmation of that version; no other webhook, bot or client posts without a per-post Ask, and release posts on other networks go through the Ask `release-post`.
 
 ## Rate limits and idempotency
 

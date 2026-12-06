@@ -6,6 +6,8 @@
  * - Path C Mission Control assets (`dashboard/start.mjs`, `start-broadcast.mjs`)
  * - A non-empty package README (npm storefront; always packed when present)
  * - Every extension listed under the `pi` manifest key (the pi package, `agent-kit pi install`)
+ * - The Cursor-native audit inventory (`cursor-audit/`), byte-identical to its docs/ source,
+ *   so `agent-kit cursor-awareness` works in consumers without a docs/ tree
  *
  * Does not require a live npm tag.
  *
@@ -23,6 +25,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CURSOR_AUDIT_FILES, CURSOR_AUDIT_PACKAGE_DIR } from "./sync-cli-cursor-audit.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..");
@@ -75,10 +78,31 @@ export function missingPiExtensions(extractDir) {
 }
 
 /**
- * Assert Path C dashboard members + non-empty README in an extracted pack.
+ * Cursor-native audit copies the pack must carry, compared byte for byte with
+ * the docs/ source of truth under `sourceRoot` (the monorepo root by default).
+ */
+export function cursorAuditPackErrors(extractDir, sourceRoot = repoRoot) {
+  const errors = [];
+  for (const name of CURSOR_AUDIT_FILES) {
+    const rel = `package/${CURSOR_AUDIT_PACKAGE_DIR}/${name}`;
+    const packed = join(extractDir, rel);
+    if (!existsSync(packed)) {
+      errors.push(`missing ${rel}`);
+      continue;
+    }
+    const source = join(sourceRoot, "docs", name);
+    if (!existsSync(source) || !readFileSync(packed).equals(readFileSync(source))) {
+      errors.push(`${rel} differs from docs/${name} (run node scripts/sync-cli-cursor-audit.mjs)`);
+    }
+  }
+  return errors;
+}
+
+/**
+ * Assert Path C dashboard members, the Cursor-native audit copy and a non-empty README in an extracted pack.
  * @returns {{ ok: true } | { ok: false, errors: string[] }}
  */
-export function assertPackContents(extractDir) {
+export function assertPackContents(extractDir, { sourceRoot = repoRoot } = {}) {
   const errors = [];
   for (const rel of REQUIRED_DASHBOARD) {
     if (!existsSync(join(extractDir, rel))) {
@@ -86,6 +110,7 @@ export function assertPackContents(extractDir) {
     }
   }
   errors.push(...missingPiExtensions(extractDir));
+  errors.push(...cursorAuditPackErrors(extractDir, sourceRoot));
   const readmePath = findPackReadme(extractDir);
   if (!readmePath) {
     errors.push("missing package/README.md (npm storefront)");
@@ -176,7 +201,7 @@ export function main(argv = process.argv.slice(2)) {
       return 1;
     }
     console.log(
-      "verify-cli-dashboard-pack: PASS — Path C dashboard assets, pi extensions and non-empty README present in pack.",
+      "verify-cli-dashboard-pack: PASS — Path C dashboard assets, pi extensions, Cursor-native audit and non-empty README present in pack.",
     );
     console.log(`  tarball: ${tarball}`);
     console.log(

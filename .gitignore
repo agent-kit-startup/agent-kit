@@ -84,7 +84,7 @@ credentials.json
 Thumbs.db
 
 # Monorepo artifacts
-node_modules/
+node_modules
 dist/
 coverage/
 .turbo/
@@ -106,6 +106,8 @@ assets/production/*.webm
 
 # CLI publish copy of Mission Control (SoT: repo-root dashboard/; sync via scripts/sync-cli-dashboard.mjs)
 packages/cli/dashboard/
+# CLI publish copy of the Cursor-native audit (SoT: docs/; sync via scripts/sync-cli-cursor-audit.mjs)
+packages/cli/cursor-audit/
 
 # Python bytecode (hooks)
 __pycache__/

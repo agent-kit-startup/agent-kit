@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { constants as fsConstants } from "node:fs";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -13,11 +14,17 @@ import {
 const execFileAsync = promisify(execFile);
 
 export type DogfoodLane = "factory" | "consumer";
+/** Why a factory-looking checkout belongs to another system (mirror, CI copy). */
+export type ForeignCheckoutReason = "no-push-pushurl" | "read-only-tree";
 export type IssueVisibility = "private" | "public";
 
 export interface DogfoodDeps {
   /** Injected `git remote get-url <name>`; null when the remote is absent. */
   getRemoteUrl?: (cwd: string, name: string) => Promise<string | null>;
+  /** Injected `git config --get-all remote.<name>.pushurl`; empty when unset. */
+  getPushUrls?: (cwd: string, name: string) => Promise<string[]>;
+  /** Injected write probe for a path; default `access(W_OK)`. */
+  isWritable?: (target: string) => Promise<boolean>;
   runCli?: ForgeRunner;
   now?: () => Date;
 }
@@ -140,6 +147,32 @@ async function defaultGetRemoteUrl(cwd: string, name: string): Promise<string | 
   }
 }
 
+async function defaultGetPushUrls(cwd: string, name: string): Promise<string[]> {
+  try {
+    // `git remote get-url --push` falls back to the fetch URL; read the pushurl key itself.
+    const { stdout } = await execFileAsync(
+      "git",
+      ["config", "--get-all", `remote.${name}.pushurl`],
+      { cwd, encoding: "utf8", timeout: 5_000 },
+    );
+    return stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+async function defaultIsWritable(target: string): Promise<boolean> {
+  try {
+    await access(target, fsConstants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function defaultRunCli(
   bin: "gh" | "glab",
   args: string[],
@@ -154,17 +187,54 @@ async function defaultRunCli(
   return stdout;
 }
 
-/** Lane order from `.cursor/commands/dogfood.md` Step 1; `null` = unknown (caller stops). */
+/**
+ * Another system owns this checkout (mirror, CI copy): an origin pushurl starting with
+ * `no-push` (the sentinel `dogfood/README.md` documents), or the root, `dogfood/` or its
+ * README without the write bit. `null` = the checkout is the operator's to write.
+ */
+export async function detectForeignCheckout(
+  root: string,
+  deps: DogfoodDeps = {},
+): Promise<ForeignCheckoutReason | null> {
+  const getPushUrls = deps.getPushUrls ?? defaultGetPushUrls;
+  const isWritable = deps.isWritable ?? defaultIsWritable;
+  const pushUrls = await getPushUrls(root, "origin");
+  if (pushUrls.some((url) => /^no-push/i.test(url))) return "no-push-pushurl";
+  for (const target of [
+    root,
+    path.join(root, "dogfood"),
+    path.join(root, "dogfood", "README.md"),
+  ]) {
+    if ((await exists(target)) && !(await isWritable(target))) return "read-only-tree";
+  }
+  return null;
+}
+
+/**
+ * Lane order from `.cursor/commands/dogfood.md` Step 1: the foreign-checkout guard runs before
+ * both factory signals, so a mirror of the factory repo is `foreign` (caller refuses, never
+ * writes). `null` = unknown (caller stops).
+ */
 export async function detectDogfoodLane(
   root: string,
   deps: DogfoodDeps = {},
-): Promise<DogfoodLane | null> {
+): Promise<DogfoodLane | "foreign" | null> {
   const getRemoteUrl = deps.getRemoteUrl ?? defaultGetRemoteUrl;
   const origin = await getRemoteUrl(root, "origin");
-  if (origin && /agent-kit-dev/i.test(origin)) return "factory";
-  if (await exists(path.join(root, "dogfood", "README.md"))) return "factory";
+  const factoryLike =
+    (origin !== null && /agent-kit-dev/i.test(origin)) ||
+    (await exists(path.join(root, "dogfood", "README.md")));
+  if (factoryLike) return (await detectForeignCheckout(root, deps)) ? "foreign" : "factory";
   if (await exists(path.join(root, ".cursor", "agent-kit.json"))) return "consumer";
   return null;
+}
+
+function foreignMessage(reason: ForeignCheckoutReason): string {
+  const why =
+    reason === "no-push-pushurl"
+      ? "origin pushurl is a no-push sentinel"
+      : "the checkout is not writable";
+  return `Factory lane refused: ${why}, so another system owns this checkout. Nothing written; run /dogfood from the operator's factory checkout or ask the operator.`;
 }
 
 function inboxDir(root: string, lane: DogfoodLane): string {
@@ -201,6 +271,7 @@ export interface DogfoodAddInput {
 
 export type DogfoodAddResult =
   | { status: "unknown-lane" }
+  | { status: "refused-foreign-checkout"; reason: ForeignCheckoutReason; message: string }
   | {
       status: "exists";
       lane: DogfoodLane;
@@ -224,6 +295,10 @@ export async function addDogfoodNote(
 ): Promise<DogfoodAddResult> {
   const lane = await detectDogfoodLane(root, deps);
   if (!lane) return { status: "unknown-lane" };
+  if (lane === "foreign") {
+    const reason = (await detectForeignCheckout(root, deps)) ?? "read-only-tree";
+    return { status: "refused-foreign-checkout", reason, message: foreignMessage(reason) };
+  }
   const now = deps.now?.() ?? new Date();
   const topic = hygieneStrip(input.topic);
   const observation = hygieneStrip(input.summary ?? input.topic);
@@ -281,6 +356,7 @@ export interface FileIssueInput {
 export type FileIssueStatus =
   | "filed"
   | "refused-unknown-lane"
+  | "refused-foreign-checkout"
   | "refused-consumer-public"
   | "refused-not-approved"
   | "refused-hygiene"
@@ -360,6 +436,10 @@ export async function fileDogfoodIssue(
   const lane = await detectDogfoodLane(root, deps);
   if (!lane)
     return stop("refused-unknown-lane", "Lane unknown: not the factory nor a kit install.");
+  if (lane === "foreign") {
+    const reason = (await detectForeignCheckout(root, deps)) ?? "read-only-tree";
+    return stop("refused-foreign-checkout", foreignMessage(reason));
+  }
 
   let target: string | null;
   if (input.visibility === "public") {

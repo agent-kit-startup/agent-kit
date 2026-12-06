@@ -223,7 +223,7 @@ Keep kit-native HITL, staging→prod, and post-ship audits. Do not import a seco
 
 Stay on the main commands. Specialist slashes remain the contracts and are invoked from those mains.
 
-1. **File** — `/dogfood <topic>` writes a private note. Filing is not ingest.
+1. **File** — `/dogfood <topic>` writes a private note. Filing is not ingest. A mirror or CI copy of the kit's own repository should set `git config remote.origin.pushurl no-push://mirror`; there (or in a read-only tree) `/dogfood` refuses the factory lane and asks to file to the gitignored `.cursor/dogfood/` or stop.
 2. **Run** — `/continue-plan`, `/run-plan`, `/run-plan-all`, or `/backlog-add`. When Unprocessed is non-empty, those commands may Ask `Analyze inbox now` / `Enqueue Fix now` / `Not now`. Analysis and memory WRITE start only after that HITL. Notes become plans or memory, never `plan-monitor-*.md`.
 3. **Audit** — when `externalPlanReview.enabled` is true, `/run-plan` and `/run-plan-all` arm, wait, and rearm leftover wait budget on exit 3. Use `/plan-external-review` only for paste or manual re-arm.
 4. **Triage** — after wait exit 0, the same run continues into `/plan-review-triage` (no silent-Ack). Prefer Ack / Fix nits when residuals are process-only.

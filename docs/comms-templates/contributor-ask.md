@@ -9,7 +9,7 @@ Want to help Mission Kit?
 
 - Skills: registry/skills/community/<id>/SKILL.md (see docs/CONTRIBUTING.md)
 - From a consumer project: agent-kit contribute (docs/contribute-upstream.md)
-- Bugs and questions: GitHub issues (Discussions is not enabled)
+- Questions: GitHub Discussions Q&A; bugs: GitHub issues
 - Code of Conduct: .github/CODE_OF_CONDUCT.md
 - Security: private channel in SECURITY.md (never a public issue)
 

@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  findPromoteMergeMethodRisk,
   findUnmodeledRuleParameters,
+  formatPromoteMergeMethodWarning,
   formatRulesetPreflight,
   MODELED_RULE_PARAMETERS,
   MODELED_RULE_TYPES,
@@ -174,5 +176,62 @@ describe("rulesetPreflightFromGh (never blocks)", () => {
   it("a non-JSON answer gives a note", async () => {
     const r = await rulesetPreflightFromGh({ base: "main", runGh: async () => "<html>" });
     expect(r).toEqual({ ok: false, note: "unreadable rules response" });
+  });
+});
+
+describe("promote merge-method warning (squash or rebase on the base)", () => {
+  const pr = (methods: unknown, rulesetId = 1) => ({
+    type: "pull_request",
+    parameters: { allowed_merge_methods: methods },
+    rulesetId,
+  });
+
+  it("warns on the fixture (main allows merge, squash and rebase)", () => {
+    const rules = parseBranchRules(FIXTURE) ?? [];
+    expect(findPromoteMergeMethodRisk(rules)).toEqual({
+      allowed: ["merge", "squash", "rebase"],
+      risky: ["squash", "rebase"],
+      rulesetIds: [20826407],
+    });
+    const text = formatRulesetPreflight("main", { ok: true, rules });
+    const warning = text.trimEnd().split("\n").at(-1) ?? "";
+    expect(warning).toMatch(/^ruleset warning \(main\): pull_request\.allowed_merge_methods = /);
+    expect(warning).toContain("allows squash and rebase");
+    expect(warning).toContain("ruleset 20826407");
+    expect(warning).toContain("staging fast-forward sync after it cannot run");
+  });
+
+  it("no warning when main is merge commit only", () => {
+    const rules = [pr(["merge"], 28432590)];
+    expect(findPromoteMergeMethodRisk(rules)?.risky).toEqual([]);
+    expect(formatPromoteMergeMethodWarning("main", rules)).toBeNull();
+    expect(formatRulesetPreflight("main", { ok: true, rules })).toBe(
+      "ruleset preflight (main): every rule parameter is modeled by the kit.\n",
+    );
+  });
+
+  it("rulesets intersect: a merge-only ruleset beside a permissive one is merge-only", () => {
+    const rules = [pr(["merge", "squash", "rebase"], 1), pr(["merge"], 2)];
+    expect(findPromoteMergeMethodRisk(rules)).toEqual({
+      allowed: ["merge"],
+      risky: [],
+      rulesetIds: [1, 2],
+    });
+  });
+
+  it("names only the risky methods allowed, and the ok line still prints", () => {
+    const rules = [pr(["merge", "rebase"])];
+    const text = formatRulesetPreflight("main", { ok: true, rules });
+    expect(text.split("\n")[0]).toBe(
+      "ruleset preflight (main): every rule parameter is modeled by the kit.",
+    );
+    expect(text).toContain("allows rebase;");
+    expect(text).not.toContain("allows squash");
+  });
+
+  it("null (no warning) when no pull_request rule lists merge methods", () => {
+    expect(findPromoteMergeMethodRisk([{ type: "deletion" }])).toBeNull();
+    expect(findPromoteMergeMethodRisk([{ type: "pull_request", parameters: {} }])).toBeNull();
+    expect(formatPromoteMergeMethodWarning("main", [{ type: "deletion" }])).toBeNull();
   });
 });

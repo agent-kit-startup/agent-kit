@@ -30,11 +30,17 @@ agent-kit cursor-awareness --check [--cwd <path>] [--json] [--respect-prefs] [--
 
 ### Inventory path / cwd
 
-The check resolves `docs/cursor-native-audit.md` by walking up from `--cwd` (default: `process.cwd()`) until the file exists. Nested directories in the same git repository (for example `packages/cli`) therefore reuse the kit-root inventory. Walk-up stops at the first ancestor that contains `.git` (file or directory) when that directory has no inventory, so a nested checkout does not inherit a parent kit inventory. `--json` includes `inventoryRoot`: the absolute resolved directory that contains `docs/`, or `null` when walk-up fails (missing inventory, error, or nested `.git` boundary). Relative `inventoryPath` and `featuresPath` stay `docs/cursor-native-audit.md` and `docs/cursor-3-features.md`. Prefs and `--stamp` follow `inventoryRoot`: they read and write `.cursor/context/config.json` under that resolved directory, not the caller `--cwd`. When `inventoryRoot` is `null`, `--stamp` does not write and does not create a `.cursor/` tree under the caller cwd.
+The inventory (`docs/cursor-native-audit.md`) and the secondary feature map (`docs/cursor-3-features.md`) ship inside the CLI package under `cursor-audit/`, copied from `docs/` at build and prepack by `scripts/sync-cli-cursor-audit.mjs`. The pack gate (`scripts/verify-cli-dashboard-pack.mjs`) fails when the packed copies are missing or differ from `docs/`.
 
-If no inventory is found before that git boundary (typical consumer checkout without the factory docs tree), the result is `status: error` with an actionable hint to pass `--cwd` at the kit/repo root that contains the inventory. There is no silent success without an inventory file.
+Resolution order:
 
-Secondary map `docs/cursor-3-features.md` is read from the same resolved inventory root.
+1. **Checkout copy.** Walk up from `--cwd` (default: `process.cwd()`) until `docs/cursor-native-audit.md` exists. Nested directories in the same git repository (for example `packages/cli`) reuse the kit-root inventory. Walk-up stops at the first ancestor that contains `.git` (file or directory) when that directory has no inventory, so a nested checkout does not inherit a parent kit inventory.
+2. **CLI package copy.** Otherwise (any consumer project), read `cursor-audit/` from the installed CLI package.
+3. **Neither.** A broken or partial install yields `status: error` with a hint to reinstall or update the CLI. There is no silent success without an inventory file.
+
+`--json` reports `inventorySource` (`repo`, `package` or `null`) and `inventoryRoot`, the absolute directory the inventory is read from (the checkout root for `repo`, the package `cursor-audit/` directory for `package`). `inventoryPath` and `featuresPath` are relative to `inventoryRoot`. Open Action items from the package copy are the kit's own work: they surface as `info` with route `none`, never as something for a consumer to enqueue.
+
+Prefs and `--stamp` follow `configRoot` (also in `--json`): the checkout root that holds the inventory, else the first `.git` root the walk stopped at, else `--cwd`. They read and write `.cursor/context/config.json` there, so a consumer's `cursorUpdateCheck` prefs work and a nested directory never gets its own `.cursor/` tree. An `error` result never stamps.
 
 ## Slash command
 

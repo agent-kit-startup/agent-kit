@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -6,6 +7,7 @@ import {
   addDogfoodNote,
   appendUnprocessedEntry,
   detectDogfoodLane,
+  detectForeignCheckout,
   dogfoodFilename,
   fileDogfoodIssue,
   hygieneStrip,
@@ -50,6 +52,97 @@ describe("lane detection", () => {
     await mkdir(path.join(root, "dogfood"), { recursive: true });
     await writeFile(path.join(root, "dogfood", "README.md"), "# x\n");
     expect(await detectDogfoodLane(root, { getRemoteUrl: remotes({}) })).toBe("factory");
+  });
+});
+
+describe("foreign checkout guard (mirror / CI copy of the factory repo)", () => {
+  const factoryOrigin = remotes({ origin: "git@h:agent-kit-startup/agent-kit-dev.git" });
+  const pushUrls = (urls: string[]) => async () => urls;
+
+  it("no-push pushurl or a read-only tree turns the factory lane into foreign", async () => {
+    const base = { getRemoteUrl: factoryOrigin, isWritable: async () => true };
+    expect(await detectDogfoodLane(root, { ...base, getPushUrls: pushUrls([]) })).toBe("factory");
+    expect(
+      await detectDogfoodLane(root, {
+        ...base,
+        getPushUrls: pushUrls(["git@h:me/agent-kit-dev.git"]),
+      }),
+    ).toBe("factory");
+    expect(
+      await detectDogfoodLane(root, { ...base, getPushUrls: pushUrls(["no-push://mirror"]) }),
+    ).toBe("foreign");
+    expect(await detectForeignCheckout(root, { ...base, getPushUrls: pushUrls(["NO-PUSH"]) })).toBe(
+      "no-push-pushurl",
+    );
+    const readOnly = {
+      getRemoteUrl: factoryOrigin,
+      getPushUrls: pushUrls([]),
+      isWritable: async () => false,
+    };
+    expect(await detectDogfoodLane(root, readOnly)).toBe("foreign");
+    expect(await detectForeignCheckout(root, readOnly)).toBe("read-only-tree");
+  });
+
+  it("the guard runs before the dogfood/README.md signal too", async () => {
+    await mkdir(path.join(root, "dogfood"), { recursive: true });
+    await writeFile(path.join(root, "dogfood", "README.md"), "# x\n");
+    const deps = { getRemoteUrl: remotes({}), getPushUrls: pushUrls(["no-push://mirror"]) };
+    expect(await detectDogfoodLane(root, deps)).toBe("foreign");
+  });
+
+  it("consumer lane is not guarded (gitignored inbox)", async () => {
+    await mkdir(path.join(root, ".cursor"), { recursive: true });
+    await writeFile(path.join(root, ".cursor", "agent-kit.json"), "{}");
+    const deps = {
+      getRemoteUrl: remotes({ origin: "x/y" }),
+      getPushUrls: pushUrls(["no-push://m"]),
+    };
+    expect(await detectDogfoodLane(root, deps)).toBe("consumer");
+  });
+
+  it("add refuses and writes nothing; file-issue refuses before any forge call", async () => {
+    await mkdir(path.join(root, "dogfood"), { recursive: true });
+    const readme = "# Dogfood\n\n### Unprocessed Files\n\n### Processed Files\n";
+    await writeFile(path.join(root, "dogfood", "README.md"), readme);
+    const deps = {
+      getRemoteUrl: factoryOrigin,
+      getPushUrls: pushUrls(["no-push://mirror"]),
+      now: NOW,
+    };
+    const res = await addDogfoodNote(root, { topic: "mirror write" }, deps);
+    expect(res).toMatchObject({ status: "refused-foreign-checkout", reason: "no-push-pushurl" });
+    expect(await readdir(path.join(root, "dogfood"))).toEqual(["README.md"]);
+    expect(await readFile(path.join(root, "dogfood", "README.md"), "utf8")).toBe(readme);
+    const { calls, runCli } = recorder();
+    const issue = await fileDogfoodIssue(
+      root,
+      { visibility: "public", title: "t", body: "b", approvedPublic: true },
+      { ...deps, runCli },
+    );
+    expect(issue.status).toBe("refused-foreign-checkout");
+    expect(calls).toEqual([]);
+  });
+
+  it("default probes: real git pushurl sentinel and a chmod-ed tree", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+    git("init", "-q");
+    git("remote", "add", "origin", "https://example.test/agent-kit-startup/agent-kit-dev.git");
+    expect(await detectDogfoodLane(root)).toBe("factory");
+    git("config", "remote.origin.pushurl", "no-push://mirror");
+    expect(await detectForeignCheckout(root)).toBe("no-push-pushurl");
+    git("config", "--unset", "remote.origin.pushurl");
+    if (process.getuid?.() === 0) return; // root ignores the write bit
+    await mkdir(path.join(root, "dogfood"), { recursive: true });
+    await writeFile(path.join(root, "dogfood", "README.md"), "# x\n");
+    await chmod(path.join(root, "dogfood"), 0o555);
+    try {
+      expect(await detectForeignCheckout(root)).toBe("read-only-tree");
+      expect((await addDogfoodNote(root, { topic: "x" }, { now: NOW })).status).toBe(
+        "refused-foreign-checkout",
+      );
+    } finally {
+      await chmod(path.join(root, "dogfood"), 0o755);
+    }
   });
 });
 

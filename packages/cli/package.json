@@ -1,6 +1,6 @@
 {
   "name": "@dadado/agent-kit-cli",
-  "version": "6.29.0",
+  "version": "6.30.0",
   "description": "Agent Kit CLI: HITL framework install and tooling for AI-assisted IDEs (rules, skills, plan/handoff, context).",
   "keywords": [
     "pi-package"
@@ -24,6 +24,7 @@
   "files": [
     "dist",
     "dashboard",
+    "cursor-audit",
     "pi/agent-kit.ts",
     "LICENSE",
     "NOTICE"
@@ -35,9 +36,9 @@
   },
   "scripts": {
     "sync-dashboard": "node ../../scripts/sync-cli-dashboard.mjs",
-    "prepack": "node ../../scripts/sync-cli-dashboard.mjs",
+    "prepack": "node ../../scripts/sync-cli-dashboard.mjs && node ../../scripts/sync-cli-cursor-audit.mjs",
     "prepublishOnly": "node ../../scripts/verify-cli-dashboard-pack.mjs",
-    "build": "node ../../scripts/sync-cli-dashboard.mjs && tsup src/index.ts --format esm --dts --clean && (tsx src/lifecycle/write-cli-build-stamp.ts || echo build-stamp: skipped)",
+    "build": "node ../../scripts/sync-cli-dashboard.mjs && node ../../scripts/sync-cli-cursor-audit.mjs && tsup src/index.ts --format esm --dts --clean && (tsx src/lifecycle/write-cli-build-stamp.ts || echo build-stamp: skipped)",
     "dev": "tsx src/index.ts",
     "start": "tsx src/index.ts",
     "lint": "biome check src pi",

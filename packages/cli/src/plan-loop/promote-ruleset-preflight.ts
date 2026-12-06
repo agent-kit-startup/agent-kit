@@ -109,14 +109,68 @@ export function findUnmodeledRuleParameters(
   return out;
 }
 
-/** Advisory text: one line per unmodeled parameter, one ok line, or one note line. */
+/** Merge methods that drop the PR head from the base history (no merge commit). */
+export const PROMOTE_RISKY_MERGE_METHODS: readonly string[] = ["squash", "rebase"];
+
+export type PromoteMergeMethodRisk = {
+  /** Methods every `pull_request` rule on the base allows (rulesets intersect). */
+  allowed: string[];
+  /** `squash` and/or `rebase` when the base allows them; empty = merge commit only. */
+  risky: string[];
+  rulesetIds: number[];
+};
+
+/**
+ * Merge methods the base rules allow for the promote PR. A squash or rebase
+ * promote leaves `staging` out of `main`'s history, so the staging
+ * fast-forward sync cannot run (memory
+ * `errors/2026-12-01_promote-wait-blind-to-squash-promote.md`). Null when no
+ * `pull_request` rule lists `allowed_merge_methods` (repository settings decide).
+ */
+export function findPromoteMergeMethodRisk(
+  rules: readonly BranchRule[],
+): PromoteMergeMethodRisk | null {
+  let allowed: string[] | null = null;
+  const rulesetIds: number[] = [];
+  for (const rule of rules) {
+    if (rule.type !== "pull_request") continue;
+    const methods = rule.parameters?.allowed_merge_methods;
+    if (!Array.isArray(methods)) continue;
+    const list = methods.filter((m): m is string => typeof m === "string");
+    allowed = allowed === null ? [...new Set(list)] : allowed.filter((m) => list.includes(m));
+    if (rule.rulesetId !== undefined && !rulesetIds.includes(rule.rulesetId)) {
+      rulesetIds.push(rule.rulesetId);
+    }
+  }
+  if (allowed === null) return null;
+  const risky = PROMOTE_RISKY_MERGE_METHODS.filter((m) => allowed.includes(m));
+  return { allowed, risky, rulesetIds };
+}
+
+/** One warning line when the base allows a squash or rebase promote; null otherwise. */
+export function formatPromoteMergeMethodWarning(
+  base: string,
+  rules: readonly BranchRule[],
+): string | null {
+  const risk = findPromoteMergeMethodRisk(rules);
+  if (!risk || risk.risky.length === 0) return null;
+  const ruleset =
+    risk.rulesetIds.length === 0
+      ? ""
+      : ` (ruleset${risk.rulesetIds.length > 1 ? "s" : ""} ${risk.rulesetIds.join(", ")})`;
+  return `ruleset warning (${base}): pull_request.allowed_merge_methods = ${JSON.stringify(risk.allowed)}${ruleset} allows ${risk.risky.join(" and ")}; a squash or rebase promote drops the promote PR head from ${base}'s history, so the staging fast-forward sync after it cannot run. Merge the promote PR with a merge commit; restricting ${base} to merge commits is the operator's ruleset change.`;
+}
+
+/** Advisory text: one line per unmodeled parameter (or one ok line), plus the merge-method warning, or one note line. */
 export function formatRulesetPreflight(base: string, result: RulesetPreflight): string {
   if (!result.ok) {
     return `ruleset preflight (${base}): skipped (${result.note}); advisory only, not a blocker.\n`;
   }
+  const warning = formatPromoteMergeMethodWarning(base, result.rules);
+  const tail = warning ? `${warning}\n` : "";
   const unmodeled = findUnmodeledRuleParameters(result.rules);
   if (unmodeled.length === 0) {
-    return `ruleset preflight (${base}): every rule parameter is modeled by the kit.\n`;
+    return `ruleset preflight (${base}): every rule parameter is modeled by the kit.\n${tail}`;
   }
   return `${unmodeled
     .map((u) => {
@@ -124,7 +178,7 @@ export function formatRulesetPreflight(base: string, result: RulesetPreflight): 
       const ruleset = u.rulesetId === undefined ? "" : ` (ruleset ${u.rulesetId})`;
       return `ruleset advisory (${base}): ${u.name}${value}${ruleset} has no model in the kit; GitHub may refuse the merge while it reports CLEAN.`;
     })
-    .join("\n")}\n`;
+    .join("\n")}\n${tail}`;
 }
 
 export type GhApiRunner = (args: string[]) => Promise<string>;

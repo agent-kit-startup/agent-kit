@@ -211,7 +211,9 @@ describe("docs-contract: kit-staging / kit-prod wrap native git", () => {
       expect(kitProd).toMatch(/\.claude-plugin\/plugin\.json/);
       expect(kitProd).toMatch(/\.codex-plugin\/plugin\.json/);
       expect(kitProd).toMatch(/public-changelog\.mjs --version <X\.Y\.Z>/);
-      expect(kitProd).toMatch(/Protect main and staging/);
+      expect(kitProd).toMatch(/`Protect main` \(PR-only, merge commit only\)/);
+      expect(kitProd).toMatch(/`Protect staging`/);
+      expect(kitProd).not.toMatch(/Protect main and staging/);
       expect(kitProd).toMatch(/[Ss]tale after a green publish = poll, not STOP/);
     },
   );

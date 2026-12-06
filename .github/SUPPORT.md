@@ -3,8 +3,9 @@
 Thanks for using Agent Kit. This page says where to go, so your question reaches
 the right place instead of sitting unanswered.
 
-GitHub Discussions is not enabled on this project. **Issues are the support
-channel** — questions are welcome there, not just bug reports.
+**Questions go to [GitHub Discussions](https://github.com/agent-kit-startup/agent-kit/discussions)** (the [Q&A](https://github.com/agent-kit-startup/agent-kit/discussions/categories/q-a) category).
+**Issues are for bugs and feature requests.** Answers in Discussions stay
+searchable for the next person with the same question.
 
 ## Try the docs first
 
@@ -35,8 +36,9 @@ subset. Its output is the single most useful thing to paste into an issue.
 | Kind | Where |
 |------|-------|
 | Something is broken | Bug report issue |
+| Show what you built, share an idea | [Discussions](https://github.com/agent-kit-startup/agent-kit/discussions) (Show and tell, Ideas) |
 | Something is missing | Feature request issue |
-| "How do I…" / "is this supported?" | Open an issue; questions are in scope |
+| "How do I…" / "is this supported?" | [Discussions Q&A](https://github.com/agent-kit-startup/agent-kit/discussions/categories/q-a) |
 | Docs are wrong, stale, or unclear | Bug report issue, with the doc path |
 | Security vulnerability | **Not an issue** — follow [SECURITY.md](../SECURITY.md) |
 | Conduct concern | [Code of Conduct](CODE_OF_CONDUCT.md) |

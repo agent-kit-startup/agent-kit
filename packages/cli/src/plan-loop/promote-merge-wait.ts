@@ -70,10 +70,12 @@ export type PromotePrState = {
   /** GitHub `mergeStateStatus`. `CLEAN` is not proof that a merge will be accepted. */
   mergeStateStatus: string | null;
   url: string | null;
+  /** PR head SHA (the staging tip the promote merged); the ancestry check compares it to `mergeCommit`. */
+  headRefOid: string | null;
 };
 
 /** Fields to request: `gh pr view <N> --json <PROMOTE_PR_VIEW_FIELDS>`. */
-export const PROMOTE_PR_VIEW_FIELDS = "state,mergedAt,mergeCommit,mergeStateStatus,url";
+export const PROMOTE_PR_VIEW_FIELDS = "state,mergedAt,mergeCommit,mergeStateStatus,url,headRefOid";
 
 /** Parse `gh pr view --json` output; null when it is not a PR object with a known state. */
 export function parsePromotePrView(json: string): PromotePrState | null {
@@ -94,11 +96,80 @@ export function parsePromotePrView(json: string): PromotePrState | null {
     mergeCommit: str(commit?.oid),
     mergeStateStatus: str(o.mergeStateStatus),
     url: str(o.url),
+    headRefOid: str(o.headRefOid),
   };
 }
 
+/**
+ * After the merge: is the PR head (the staging tip) an ancestor of the merge
+ * commit? A merge commit keeps it as a parent; a squash or rebase merge writes
+ * new commits, so `origin/staging` stops being an ancestor of `origin/main` and
+ * the mandatory staging fast-forward sync (`autogit/gitupdate.md` step 10)
+ * cannot run (memory `errors/2026-12-01_promote-wait-blind-to-squash-promote.md`).
+ *
+ * `unknown` is not a failure: the check is read-only and best effort, and the
+ * step 10 `git merge-base --is-ancestor` test stays the gate.
+ */
+export type PromoteAncestry =
+  | { status: "ok"; head: string; mergeCommit: string }
+  | { status: "squash_or_rebase"; head: string; mergeCommit: string; aheadBy: number }
+  | { status: "unknown"; note: string };
+
+/** Exit code of `agent-kit promote wait` when the merge dropped the staging tip from main's history. */
+export const PROMOTE_ANCESTRY_BROKEN_EXIT_CODE = 4;
+
+/**
+ * `gh api repos/<repo>/compare/<mergeCommit>...<head>`: `ahead_by` is the number
+ * of head commits the merge commit does not contain (0 = head is an ancestor).
+ */
+export function promoteCompareArgs(mergeCommit: string, head: string, repo?: string): string[] {
+  return [
+    "api",
+    `repos/${repo ?? "{owner}/{repo}"}/compare/${mergeCommit}...${head}`,
+    "--jq",
+    "{status: .status, ahead_by: .ahead_by}",
+  ];
+}
+
+/** Parse the `--jq` projection of the compare answer; null when unreadable. */
+export function parsePromoteCompare(json: string): { status: string; aheadBy: number } | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const o = data as Record<string, unknown>;
+  if (typeof o.status !== "string" || typeof o.ahead_by !== "number") return null;
+  if (!Number.isInteger(o.ahead_by) || o.ahead_by < 0) return null;
+  return { status: o.status, aheadBy: o.ahead_by };
+}
+
+/** Read-only ancestry check of a merged promote PR. Never throws. */
+export async function checkPromoteAncestry(opts: {
+  pr: PromotePrState;
+  readCompare: (mergeCommit: string, head: string) => Promise<string>;
+}): Promise<PromoteAncestry> {
+  const { mergeCommit, headRefOid: head } = opts.pr;
+  if (!mergeCommit) return { status: "unknown", note: "the PR has no merge commit" };
+  if (!head) return { status: "unknown", note: "the PR has no head SHA" };
+  let raw: string;
+  try {
+    raw = await opts.readCompare(mergeCommit, head);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const first = msg.split(/\r?\n/).find((l) => l.trim()) ?? "gh api compare failed";
+    return { status: "unknown", note: first.trim().slice(0, 200) };
+  }
+  const cmp = parsePromoteCompare(raw);
+  if (!cmp) return { status: "unknown", note: "unreadable compare response" };
+  if (cmp.aheadBy === 0) return { status: "ok", head, mergeCommit };
+  return { status: "squash_or_rebase", head, mergeCommit, aheadBy: cmp.aheadBy };
+}
+
 export type PromoteMergeWaitResult =
-  | { outcome: "merged"; pr: PromotePrState; polls: number }
+  | { outcome: "merged"; pr: PromotePrState; polls: number; ancestry?: PromoteAncestry }
   | { outcome: "closed"; pr: PromotePrState; polls: number }
   | {
       outcome: "timeout";
@@ -169,7 +240,20 @@ export function formatPromoteMergeWaitResult(pr: number, result: PromoteMergeWai
   if (result.outcome === "merged") {
     const sha = result.pr.mergeCommit ? ` as ${result.pr.mergeCommit}` : "";
     const at = result.pr.mergedAt ? ` at ${result.pr.mergedAt}` : "";
-    return `PR #${pr} merged${sha}${at}. Continue the promote routine.\n`;
+    const a = result.ancestry;
+    if (a?.status === "squash_or_rebase") {
+      return `${[
+        `PR #${pr} merged${sha}${at}, but not as a merge commit (exit ${PROMOTE_ANCESTRY_BROKEN_EXIT_CODE}).`,
+        `What broke: the PR head ${a.head} (the staging tip) is not a parent of main's merge commit ${a.mergeCommit}; it is ${a.aheadBy} commit(s) outside main's history (squash or rebase merge). origin/staging is no longer an ancestor of origin/main, so the staging fast-forward sync after the promote cannot run.`,
+        "Next: main carries the release, so the tag and the post-prod verification still run. Skip only the staging fast-forward sync, do not back-merge in this prod session, and report this repair; the promote is not Done until the repair PR is merged.",
+        "Repair (its own staging PR, operator-merged): branch from origin/staging, run `git merge --no-ff origin/main` (empty diff), open a PR to staging and merge it with a merge commit, never squash or rebase. Then staging is an ancestor of main again. Merge the next promote PR with a merge commit; `agent-kit promote rules --base main` warns while the base still allows squash or rebase.",
+      ].join("\n")}\n`;
+    }
+    const skipped =
+      a?.status === "unknown"
+        ? ` Ancestry check skipped (${a.note}); the step 10 \`git merge-base --is-ancestor\` test stays the gate.`
+        : "";
+    return `PR #${pr} merged${sha}${at}. Continue the promote routine.${skipped}\n`;
   }
   if (result.outcome === "closed") {
     return `PR #${pr} was closed without a merge. Stop: do not tag, do not reopen it, report to the operator.\n`;
