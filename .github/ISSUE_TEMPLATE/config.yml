@@ -1,11 +1,14 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Ask a question
+    url: https://github.com/agent-kit-startup/agent-kit/discussions/categories/q-a
+    about: Questions, "how do I" and "is this supported" go to GitHub Discussions Q&A. Issues are for bugs and feature requests.
   - name: Read the docs first
     url: https://github.com/agent-kit-startup/agent-kit/blob/main/docs/README.md
     about: Install, configuration, skills, layers, and packs are documented. Most questions already have a written answer.
   - name: Support and question routing
     url: https://github.com/agent-kit-startup/agent-kit/blob/main/.github/SUPPORT.md
-    about: Where to file what, and what makes a question answerable. Questions are welcome as issues - this page tells you which template to pick.
+    about: Where to file what, and what makes a question answerable. Questions go to Discussions; this page tells you where everything else goes.
   - name: Report a security vulnerability
     url: https://github.com/agent-kit-startup/agent-kit/blob/main/SECURITY.md
     about: Never report a vulnerability in a public issue. Use the private channel described here.

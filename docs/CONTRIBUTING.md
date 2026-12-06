@@ -114,7 +114,7 @@ See [contribute-upstream.md](contribute-upstream.md). Registry contributions now
 
 ## Contributor funnel (issues to PR to upstream)
 
-1. **Question or bug:** GitHub issue forms (Discussions is not enabled; see [SUPPORT.md](../.github/SUPPORT.md)).
+1. **Question:** [GitHub Discussions Q&A](https://github.com/agent-kit-startup/agent-kit/discussions/categories/q-a). **Bug or feature request:** GitHub issue forms. Routing: [SUPPORT.md](../.github/SUPPORT.md).
 2. **Code or skill PR:** this guide; public repo targets `main`, factory targets `staging`.
 3. **Consumer-project drift:** [`agent-kit contribute`](contribute-upstream.md) (CLI never pushes).
 4. **Vulnerability:** [SECURITY.md](../SECURITY.md) private channel only.

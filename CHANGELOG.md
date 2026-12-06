@@ -10,6 +10,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+## [6.30.0] - 2026-12-06
+
+### Added
+
+- `agent-kit promote rules --base main` now prints a `ruleset warning` line when the base branch rules allow a `squash` or `rebase` merge (`pull_request.allowed_merge_methods`; with several rulesets, the methods all of them allow). A promote merged that way leaves `staging` out of `main`'s history. `--json` adds `mergeMethods` (`allowed`, `risky`, `rulesetIds`); `unmodeled` and exit 0 are unchanged.
+
+### Changed
+
+- Questions now go to GitHub Discussions (Q&A), which is enabled on the public repository. `.github/SUPPORT.md`, the issue chooser (new "Ask a question" link), `docs/CONTRIBUTING.md` and the README route questions there; issues stay for bugs and feature requests.
+
+### Fixed
+
+- `/dogfood` and `agent-kit dogfood add|file-issue` no longer write into a clone of the kit's own repository that another system owns. A checkout whose `remote.origin.pushurl` starts with `no-push` (for example `no-push://mirror`), or whose tree is not writable, refuses the factory lane: the command asks to file to the gitignored `.cursor/dogfood/` or stop, and the CLI returns `refused-foreign-checkout` without writing. Before, every clone matched the factory lane, so a session inside a read-only mirror wrote its note there and the next mirror sync aborted on the dirty tree.
+- `/cursor-update-awareness` (`agent-kit cursor-awareness`) now works in any project. The Cursor-native audit inventory and the Cursor 3 feature map ship inside the CLI package, so a consumer without the kit's `docs/` tree no longer gets an error. A checkout that carries its own `docs/` copy still wins, and `--json` reports which one was read (`inventorySource`). Prefs and `--stamp` use the project's `.cursor/context/config.json` (`configRoot`), so the opt-in sessionStart nudge works in consumers too. Open action items from the packaged inventory belong to the kit and show as info, not as work to enqueue.
+- `agent-kit promote wait` no longer reports a plain success when the staging→main promote PR was merged as a squash or rebase. After the merge it checks, read-only, that the PR head is an ancestor of the merge commit; when it is not, it exits 4 and names both SHAs, what broke (the staging fast-forward sync after the promote cannot run) and the repair: a PR to staging from a branch that runs `git merge --no-ff origin/main` (empty diff), merged with a merge commit. It never repairs anything itself. `--json` keeps `outcome: "merged"` and adds `ancestry` (`ok`, `squash_or_rebase` or `unknown`); an unreadable check exits 0. `/git-prod`, the `/run-plan-all` ship lane and `autogit/gitupdate.md` step 10 name exit 4.
+
 ## [6.29.0] - 2026-12-05
 
 ### Added

@@ -9,7 +9,7 @@ audience: meta
 
 ## Goal
 
-Run an **opt-in advisory** check for Cursor product updates (changelog + `docs/cursor-native-audit.md` inventory), then route **confirmed** gaps into the existing conveyor with HITL. Never apply kit/IDE changes. Never auto-create Field Reports or public issues.
+Run an **opt-in advisory** check for Cursor product updates (changelog + the Cursor-native audit inventory), then route **confirmed** gaps into the existing conveyor with HITL. Never apply kit/IDE changes. Never auto-create Field Reports or public issues.
 
 **Detection source ADR:** `.cursor/memory/decisions/2026-08-01_cursor-update-detection-source.md` (changelog fetch primary; sessionStart = delivery; readiness = optional storage only).
 
@@ -34,8 +34,9 @@ agent-kit cursor-awareness --check [--cwd <path>] [--json] [--respect-prefs] [--
 ```
 
 - Fetches `https://cursor.com/changelog` (override via `cursorUpdateCheck.changelogUrl`) unless `--offline`.
-- Resolves `docs/cursor-native-audit.md` by walking up from `--cwd` (default `process.cwd()`); errors with a `--cwd` hint when no ancestor has the inventory.
-- Diffs against that inventory (open Action items, refresh staleness) and validates `docs/cursor-3-features.md` under the same root.
+- Inventory: the Cursor-native audit and the Cursor 3 feature map ship inside the CLI package, so the check runs in any project. A checkout that carries its own `docs/` copy (the kit factory) wins: the CLI walks up from `--cwd` (default `process.cwd()`) and stops at the first `.git` root. `--json` reports `inventorySource` (`repo` or `package`).
+- Diffs against that inventory (open Action items, refresh staleness) and validates the feature map beside it. Open Action items read from the packaged copy are kit-owned: reported as `info` with route `none`.
+- If the packaged copy is missing (broken or partial install), the result is `status: error` with a hint to reinstall or update the CLI.
 - Prefs in `.cursor/context/config.json` under `cursorUpdateCheck` (`enabled` default `false`, `intervalDays`, `lastSeenCursorVersion`). Distinct from kit `updateCheck`.
 - `applyRecommended` and `fieldReportRecommended` are always `false`.
 

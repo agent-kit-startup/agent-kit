@@ -1,5 +1,6 @@
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { fileExists, writeJson } from "../utils/fs.js";
 import { contextConfigPath, intervalElapsed, loadContextConfig } from "./context-config.js";
 
@@ -15,8 +16,37 @@ export const CHANGELOG_FETCH_TIMEOUT_MS = 15_000;
 /** Cursor product majors stay low; CSS/layout tokens on the changelog page are 30–50+. */
 export const CURSOR_VERSION_MAJOR_MAX = 20;
 
-const INVENTORY_REL = path.join("docs", "cursor-native-audit.md");
-const FEATURES_REL = path.join("docs", "cursor-3-features.md");
+const INVENTORY_FILE = "cursor-native-audit.md";
+const FEATURES_FILE = "cursor-3-features.md";
+const INVENTORY_REL = path.join("docs", INVENTORY_FILE);
+const FEATURES_REL = path.join("docs", FEATURES_FILE);
+
+/** Package-relative directory holding the inventory copy (scripts/sync-cli-cursor-audit.mjs). */
+export const CURSOR_AUDIT_PACKAGE_DIR = "cursor-audit";
+
+interface InventoryWalk {
+  /** Directory that contains docs/cursor-native-audit.md, or null. */
+  hit: string | null;
+  /** Where prefs and stamps live: the hit, else the git root the walk stopped at, else cwd. */
+  configRoot: string;
+}
+
+async function walkInventory(cwd: string): Promise<InventoryWalk> {
+  const start = path.resolve(cwd);
+  let dir = start;
+  for (;;) {
+    try {
+      await access(path.join(dir, INVENTORY_REL));
+      return { hit: dir, configRoot: dir };
+    } catch {
+      // keep walking unless this directory is a git root
+    }
+    if (await fileExists(path.join(dir, ".git"))) return { hit: null, configRoot: dir };
+    const parent = path.dirname(dir);
+    if (parent === dir) return { hit: null, configRoot: start };
+    dir = parent;
+  }
+}
 
 /**
  * Walk up from cwd until docs/cursor-native-audit.md exists.
@@ -25,24 +55,63 @@ const FEATURES_REL = path.join("docs", "cursor-3-features.md");
  * parent kit inventory. Returns the directory that contains docs/, or null.
  */
 export async function resolveInventoryRoot(cwd: string): Promise<string | null> {
-  let dir = path.resolve(cwd);
-  for (;;) {
-    try {
-      await access(path.join(dir, INVENTORY_REL));
-      return dir;
-    } catch {
-      // keep walking unless this directory is a git root
-    }
-    if (await fileExists(path.join(dir, ".git"))) break;
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
+  return (await walkInventory(cwd)).hit;
+}
+
+/**
+ * Directories that may hold the inventory copy shipped inside the CLI package.
+ * Published/built: <pkg>/dist/index.js -> <pkg>/cursor-audit/.
+ * Dev source: packages/cli/src/lifecycle/*.ts -> packages/cli/cursor-audit/ (sync copy).
+ */
+export function bundledInventoryDirs(moduleUrl: string = import.meta.url): string[] {
+  const here = path.dirname(fileURLToPath(moduleUrl));
+  return [
+    path.join(here, "..", CURSOR_AUDIT_PACKAGE_DIR),
+    path.join(here, "..", "..", CURSOR_AUDIT_PACKAGE_DIR),
+  ];
+}
+
+async function firstBundledInventoryDir(dirs: string[]): Promise<string | null> {
+  for (const dir of dirs) {
+    if (await fileExists(path.join(dir, INVENTORY_FILE))) return path.resolve(dir);
   }
   return null;
 }
 
+type InventorySource = "repo" | "package";
+
+interface ResolvedInventory {
+  source: InventorySource | null;
+  /** Directory the inventory is read from (repo root or CLI package copy), or null. */
+  root: string | null;
+  inventoryRel: string;
+  featuresRel: string;
+  configRoot: string;
+}
+
+async function resolveInventory(cwd: string, bundledDirs: string[]): Promise<ResolvedInventory> {
+  const walk = await walkInventory(cwd);
+  if (walk.hit) {
+    return {
+      source: "repo",
+      root: walk.hit,
+      inventoryRel: INVENTORY_REL,
+      featuresRel: FEATURES_REL,
+      configRoot: walk.configRoot,
+    };
+  }
+  const bundled = await firstBundledInventoryDir(bundledDirs);
+  return {
+    source: bundled ? "package" : null,
+    root: bundled,
+    inventoryRel: bundled ? INVENTORY_FILE : INVENTORY_REL,
+    featuresRel: bundled ? FEATURES_FILE : FEATURES_REL,
+    configRoot: walk.configRoot,
+  };
+}
+
 function missingInventoryMessage(): string {
-  return `Missing inventory at ${INVENTORY_REL}. Run from the kit/repo root that contains that file, or pass --cwd <path>.`;
+  return `Missing inventory: no ${INVENTORY_REL} in this checkout and no copy bundled with the CLI package. Reinstall or update @dadado/agent-kit-cli, or pass --cwd <path> to a checkout that carries ${INVENTORY_REL}.`;
 }
 
 export type CursorAwarenessStatus =
@@ -78,9 +147,19 @@ export interface CursorAwarenessResult {
   applyRecommended: false;
   /** Always false: never auto Field Reports. */
   fieldReportRecommended: false;
-  /** Absolute directory that contains docs/, or null when walk-up fails. */
+  /**
+   * Absolute directory the inventory is read from: the checkout that contains
+   * docs/ (`inventorySource: "repo"`) or the CLI package copy
+   * (`inventorySource: "package"`); null when neither exists.
+   */
   inventoryRoot: string | null;
+  /** Where the inventory came from; null when missing. */
+  inventorySource: InventorySource | null;
+  /** Absolute directory whose .cursor/context/config.json holds prefs and stamps. */
+  configRoot: string;
+  /** Inventory path relative to inventoryRoot. */
   inventoryPath: string;
+  /** Feature map path relative to inventoryRoot. */
   featuresPath: string;
   changelogUrl: string | null;
   latestCursorVersion: string | null;
@@ -105,6 +184,8 @@ export interface CursorAwarenessOptions {
   changelogBody?: string;
   /** Injected fetch implementation (tests). */
   fetchText?: (url: string) => Promise<string>;
+  /** Override the CLI package inventory directories (tests). */
+  bundledInventoryDirs?: string[];
 }
 
 const DEFAULT_PREFS: CursorUpdateCheckPrefs = {
@@ -432,10 +513,16 @@ export async function checkCursorUpdateAwareness(
   cwd: string,
   options: CursorAwarenessOptions = {},
 ): Promise<CursorAwarenessResult> {
-  const inventoryRoot = await resolveInventoryRoot(cwd);
-  const prefs = readCursorUpdateCheckPrefs(
-    inventoryRoot ? await loadContextConfig(inventoryRoot) : null,
+  const resolved = await resolveInventory(
+    cwd,
+    options.bundledInventoryDirs ?? bundledInventoryDirs(),
   );
+  const { configRoot } = resolved;
+  const inventoryRoot = resolved.root;
+  const inventorySource = resolved.source;
+  const inventoryRel = resolved.inventoryRel;
+  const featuresRel = resolved.featuresRel;
+  const prefs = readCursorUpdateCheckPrefs(await loadContextConfig(configRoot));
   const changelogUrl = options.changelogUrl ?? prefs.changelogUrl;
 
   if (options.respectPrefs) {
@@ -443,8 +530,10 @@ export async function checkCursorUpdateAwareness(
       return baseResult({
         status: "skipped-disabled",
         inventoryRoot,
-        inventoryPath: INVENTORY_REL,
-        featuresPath: FEATURES_REL,
+        inventorySource,
+        configRoot,
+        inventoryPath: inventoryRel,
+        featuresPath: featuresRel,
         changelogUrl,
         latestCursorVersion: null,
         lastSeenCursorVersion: prefs.lastSeenCursorVersion,
@@ -459,8 +548,10 @@ export async function checkCursorUpdateAwareness(
       return baseResult({
         status: "skipped-interval",
         inventoryRoot,
-        inventoryPath: INVENTORY_REL,
-        featuresPath: FEATURES_REL,
+        inventorySource,
+        configRoot,
+        inventoryPath: inventoryRel,
+        featuresPath: featuresRel,
         changelogUrl,
         latestCursorVersion: null,
         lastSeenCursorVersion: prefs.lastSeenCursorVersion,
@@ -476,8 +567,10 @@ export async function checkCursorUpdateAwareness(
     return baseResult({
       status: "error",
       inventoryRoot: null,
-      inventoryPath: INVENTORY_REL,
-      featuresPath: FEATURES_REL,
+      inventorySource: null,
+      configRoot,
+      inventoryPath: inventoryRel,
+      featuresPath: featuresRel,
       changelogUrl,
       latestCursorVersion: null,
       lastSeenCursorVersion: prefs.lastSeenCursorVersion,
@@ -488,8 +581,8 @@ export async function checkCursorUpdateAwareness(
     });
   }
 
-  const inventoryPath = path.join(inventoryRoot, INVENTORY_REL);
-  const featuresPath = path.join(inventoryRoot, FEATURES_REL);
+  const inventoryPath = path.join(inventoryRoot, inventoryRel);
+  const featuresPath = path.join(inventoryRoot, featuresRel);
 
   let inventoryMd: string;
   try {
@@ -498,8 +591,10 @@ export async function checkCursorUpdateAwareness(
     return baseResult({
       status: "error",
       inventoryRoot,
-      inventoryPath: INVENTORY_REL,
-      featuresPath: FEATURES_REL,
+      inventorySource,
+      configRoot,
+      inventoryPath: inventoryRel,
+      featuresPath: featuresRel,
       changelogUrl,
       latestCursorVersion: null,
       lastSeenCursorVersion: prefs.lastSeenCursorVersion,
@@ -515,13 +610,18 @@ export async function checkCursorUpdateAwareness(
   const gaps: CursorAwarenessGap[] = [];
   let featuresMd = "";
 
+  // The packaged copy is the kit's own inventory: its Open actions are kit-owned
+  // work, so a consumer sees them as info, not as something to enqueue.
+  const kitOwned = inventorySource === "package";
   for (const id of openActionIds) {
     gaps.push({
       id: `open-action-${id}`,
-      severity: "advisory",
-      path: INVENTORY_REL,
-      evidence: `Action item ${id} is Open in the native-audit inventory`,
-      suggestedRoute: "backlog-add",
+      severity: kitOwned ? "info" : "advisory",
+      path: inventoryRel,
+      evidence: kitOwned
+        ? `Action item ${id} is Open in the Agent Kit native-audit inventory (kit-owned)`
+        : `Action item ${id} is Open in the native-audit inventory`,
+      suggestedRoute: kitOwned ? "none" : "backlog-add",
     });
   }
 
@@ -533,7 +633,7 @@ export async function checkCursorUpdateAwareness(
         gaps.push({
           id: "inventory-stale",
           severity: "stale",
-          path: INVENTORY_REL,
+          path: inventoryRel,
           evidence: `Inventory last refreshed ${inventoryRefreshed} (>45 days). Version-prose refresh owned by parked Marketplace plan; awareness reports only.`,
           suggestedRoute: "none",
         });
@@ -547,7 +647,7 @@ export async function checkCursorUpdateAwareness(
       gaps.push({
         id: "features-map-empty",
         severity: "info",
-        path: FEATURES_REL,
+        path: featuresRel,
         evidence: "Secondary feature map has no Feature table rows",
         suggestedRoute: "none",
       });
@@ -556,7 +656,7 @@ export async function checkCursorUpdateAwareness(
     gaps.push({
       id: "features-map-missing",
       severity: "info",
-      path: FEATURES_REL,
+      path: featuresRel,
       evidence: "Secondary feature map missing; changelog/inventory check continues",
       suggestedRoute: "none",
     });
@@ -579,7 +679,7 @@ export async function checkCursorUpdateAwareness(
         gaps.push({
           id: `feature-keyword-miss:${slug}`,
           severity: "advisory",
-          path: FEATURES_REL,
+          path: featuresRel,
           evidence: `Changelog names "${keyword}" which is not listed in native-audit or cursor-3-features`,
           suggestedRoute: "backlog-add",
         });
@@ -610,8 +710,10 @@ export async function checkCursorUpdateAwareness(
       return baseResult({
         status: "error",
         inventoryRoot,
-        inventoryPath: INVENTORY_REL,
-        featuresPath: FEATURES_REL,
+        inventorySource,
+        configRoot,
+        inventoryPath: inventoryRel,
+        featuresPath: featuresRel,
         changelogUrl,
         latestCursorVersion: null,
         lastSeenCursorVersion: prefs.lastSeenCursorVersion,
@@ -623,8 +725,8 @@ export async function checkCursorUpdateAwareness(
     }
   }
 
-  if (options.stamp && inventoryRoot) {
-    await stampCursorUpdateCheck(inventoryRoot, {
+  if (options.stamp) {
+    await stampCursorUpdateCheck(configRoot, {
       lastSeenCursorVersion: latestCursorVersion ?? prefs.lastSeenCursorVersion,
     });
   }
@@ -638,8 +740,10 @@ export async function checkCursorUpdateAwareness(
   return baseResult({
     status,
     inventoryRoot,
-    inventoryPath: INVENTORY_REL,
-    featuresPath: FEATURES_REL,
+    inventorySource,
+    configRoot,
+    inventoryPath: inventoryRel,
+    featuresPath: featuresRel,
     changelogUrl: options.offline ? null : changelogUrl,
     latestCursorVersion,
     lastSeenCursorVersion: prefs.lastSeenCursorVersion,
